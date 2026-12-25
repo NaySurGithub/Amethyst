@@ -25,13 +25,13 @@ final class GracePeriodsTest {
         GracePeriods periods = new GracePeriods();
 
         periods.grant(GraceReason.TELEPORT, 5_000L);
-        periods.grant(GraceReason.SERVER_CORRECTION, 5_000L);
+        periods.grant(GraceReason.VELOCITY, 5_000L);
 
         periods.revoke(GraceReason.TELEPORT);
 
         assertFalse(periods.active(GraceReason.TELEPORT),
                 "revoked reason should be immediately inactive");
-        assertTrue(periods.active(GraceReason.SERVER_CORRECTION),
+        assertTrue(periods.active(GraceReason.VELOCITY),
                 "unrelated reason should remain unaffected by another reason's revocation");
     }
 }

@@ -32,6 +32,7 @@ conceal-containers:
 # Far fewer packets both ways; tracked entity positions may trail the client by up to one tick.
 batch-entity-acknowledgments: true
 max-packet-actions: 12
+# Flags repeated individual transfers between consecutive movement inputs.
 inventory-move:
   input-threshold: 0.075
   request-window-ms: 750
@@ -79,6 +80,7 @@ combat:
   # Angle allowed by the short-range fallback. Kept wide because a small position error becomes a
   # large angle when the target is close.
   close-range-angle: 60.0
+  # Flag thresholds for three consecutive 20-tick windows. Set to 0 to disable.
   cps-limit: 24
   touch-cps-limit: 24
 blocks:

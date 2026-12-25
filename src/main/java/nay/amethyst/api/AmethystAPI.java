@@ -23,7 +23,7 @@ public final class AmethystAPI {
         if (data == null) {
             return false;
         }
-        data.violations.clear();
+        data.violations().clear();
         return true;
     }
 
@@ -37,7 +37,7 @@ public final class AmethystAPI {
         if (data == null || check == null) {
             return false;
         }
-        data.violations.remove(check.id());
+        data.violations().clear(check);
         return true;
     }
 
@@ -66,7 +66,7 @@ public final class AmethystAPI {
         if (data == null || check == null) {
             return 0;
         }
-        return data.violations.getOrDefault(check.id(), 0.0);
+        return data.violations().level(check);
     }
 
     private static PlayerData data(Player player) {

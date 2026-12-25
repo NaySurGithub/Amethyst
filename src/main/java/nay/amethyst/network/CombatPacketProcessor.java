@@ -45,13 +45,9 @@ public final class CombatPacketProcessor {
             return;
         }
         Entity target = player.getLevel().getEntity(transaction.getRuntimeId());
-        if (target == null) {
+        // Self-attacks are checked by BadPacket-E before combat prediction.
+        if (target == null || target == player) {
             event.setCancelled();
-            return;
-        }
-        if (target == player) {
-            violations.fail(event, player, data, CheckType.KILL_AURA_A, 1,
-                    "invalid target", true, false);
             return;
         }
         if (data.inGrace()) {

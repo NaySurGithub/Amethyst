@@ -5,7 +5,6 @@ import nay.amethyst.player.PlayerData;
 import nay.amethyst.simulation.movement.FloatBox;
 import nay.amethyst.simulation.movement.FloatVector;
 import nay.amethyst.simulation.movement.MovementCollisionEngine;
-import org.powernukkitx.math.Vector3;
 import org.cloudburstmc.math.vector.Vector2f;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
@@ -16,6 +15,7 @@ import org.powernukkitx.entity.Entity;
 import org.powernukkitx.entity.item.EntityBoat;
 import org.powernukkitx.entity.item.EntityMinecartAbstract;
 import org.powernukkitx.math.AxisAlignedBB;
+import org.powernukkitx.math.Vector3;
 
 import java.util.ArrayList;
 import java.util.List;

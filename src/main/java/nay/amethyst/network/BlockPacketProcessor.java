@@ -4,18 +4,18 @@ import nay.amethyst.AmethystPlugin;
 import nay.amethyst.check.CheckType;
 import nay.amethyst.player.PlayerData;
 import nay.amethyst.world.BlockFrame;
-import org.powernukkitx.Player;
-import org.powernukkitx.block.Block;
-import org.powernukkitx.block.BlockID;
-import org.powernukkitx.event.block.BlockBreakEvent;
-import org.powernukkitx.event.block.BlockPlaceEvent;
-import org.powernukkitx.event.server.PacketReceiveEvent;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.math.vector.Vector3i;
 import org.cloudburstmc.protocol.bedrock.data.PlayerActionType;
 import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
 import org.cloudburstmc.protocol.bedrock.data.PlayerBlockActionData;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
+import org.powernukkitx.Player;
+import org.powernukkitx.block.Block;
+import org.powernukkitx.block.BlockID;
+import org.powernukkitx.event.block.BlockBreakEvent;
+import org.powernukkitx.event.block.BlockPlaceEvent;
+import org.powernukkitx.event.server.PacketReceiveEvent;
 
 import java.util.Map;
 import java.util.UUID;
@@ -121,16 +121,18 @@ public final class BlockPacketProcessor {
 
             if (type == PlayerActionType.ABORT_DESTROY_BLOCK
                     || type == PlayerActionType.STOP_DESTROY_BLOCK) {
-                data.resetBreak();
+                data.breaking().abort();
                 continue;
             }
             if (type == PlayerActionType.START_DESTROY_BLOCK
                     || type == PlayerActionType.CRACK_BLOCK
                     || type == PlayerActionType.CONTINUE_DESTROY_BLOCK) {
-                if (!sameBlock(data.breakingBlock, blockPosition)) {
-                    startBreaking(player, data, blockPosition, now, groundedForBreak);
+                if (!data.breaking().targets(blockPosition)) {
+                    Block block = clientBreakBlock(player, data, blockPosition);
+                    data.breaking().start(blockPosition, block.getId(), now,
+                            requiredBreakNanos(player, block, groundedForBreak));
                 }
-                advanceBreakProgress(data, packet.getClientTick());
+                data.breaking().advance(packet.getClientTick());
                 continue;
             }
             if (type == PlayerActionType.PREDICT_DESTROY_BLOCK) {
@@ -144,43 +146,41 @@ public final class BlockPacketProcessor {
     private void inspectPredictedBreak(PacketReceiveEvent event, Player player, PlayerData data,
                                        long clientTick, Vector3i position, boolean grounded, long now) {
         Block block = clientBreakBlock(player, data, position);
-        long required = Math.max(data.requiredBreakNanos,
+        var breaking = data.breaking();
+        long required = Math.max(breaking.requiredNanos(),
                 requiredBreakNanos(player, block, grounded));
         long leniencyMillis = fastBreakLeniencyMillis(data, clientTick);
         long leniency = leniencyMillis * 1_000_000L;
-        advanceBreakProgress(data, clientTick);
-        boolean validState = sameBlock(data.breakingBlock, position)
-                && block.getId().equals(data.breakingBlockId);
+        breaking.advance(clientTick);
+        boolean validState = breaking.matches(position, block.getId());
         if (!validState) {
             event.setCancelled();
-            data.resetBreak();
+            breaking.abort();
             return;
         }
-        if (data.breakProgress < 1.0 && now - data.breakStartedNanos + leniency < required) {
+        if (breaking.progress() < 1.0 && breaking.elapsedNanos(now) + leniency < required) {
             if (data.network.stackLatencyMillis() <= 0) {
-                data.resetBreak();
+                breaking.abort();
                 return;
             }
             event.setCancelled();
-            if (registerEarlyBreak(data, now)) {
+            if (breaking.registerEarlyBreak(now)) {
                 violations.fail(event, player, data, CheckType.FAST_BREAK_A, 1,
-                        "elapsed=" + Math.max(0, (now - data.breakStartedNanos) / 1_000_000L)
+                        "elapsed=" + Math.max(0, breaking.elapsedNanos(now) / 1_000_000L)
                                 + "ms required=" + required / 1_000_000L
                                 + "ms leniency=" + leniencyMillis
-                                + "ms progress=" + NetworkCheckSupport.format(data.breakProgress)
+                                + "ms progress=" + NetworkCheckSupport.format(breaking.progress())
                                 + " rtt=" + data.network.stackLatencyMillis()
                                 + "ms block=" + block.getId(), true, false);
             }
-            data.resetBreak();
+            breaking.abort();
             return;
         }
-        data.earlyBreakAttempts = 0;
-        data.earlyBreakWindowNanos = 0;
         Block air = Block.get(BlockID.AIR, player.getLevel(),
                 position.getX(), position.getY(), position.getZ());
         data.clientWorld.applyLocal(position.getX(), position.getY(), position.getZ(), 0,
                 BlockFrame.capture(air));
-        data.resetBreak();
+        breaking.clear();
     }
 
     private static boolean isBreakAction(PlayerActionType type) {
@@ -190,43 +190,6 @@ public final class BlockPacketProcessor {
                 || type == PlayerActionType.PREDICT_DESTROY_BLOCK
                 || type == PlayerActionType.ABORT_DESTROY_BLOCK
                 || type == PlayerActionType.STOP_DESTROY_BLOCK;
-    }
-
-    private static boolean sameBlock(Vector3i first, Vector3i second) {
-        return first != null && second != null && first.getX() == second.getX()
-                && first.getY() == second.getY() && first.getZ() == second.getZ();
-    }
-
-    private static void startBreaking(Player player, PlayerData data, Vector3i position,
-                                      long now, boolean grounded) {
-        Block block = clientBreakBlock(player, data, position);
-        data.breakingBlock = position;
-        data.breakingBlockId = block.getId();
-        data.breakStartedNanos = now;
-        data.requiredBreakNanos = requiredBreakNanos(player, block, grounded);
-        data.breakProgress = 0;
-        data.breakProgressTick = Long.MIN_VALUE;
-    }
-
-    private static void advanceBreakProgress(PlayerData data, long clientTick) {
-        if (data.breakProgressTick == clientTick || data.requiredBreakNanos <= 0
-                || data.requiredBreakNanos == Long.MAX_VALUE) return;
-        double requiredTicks = Math.max(1.0, data.requiredBreakNanos / 50_000_000.0);
-        data.breakProgress = Math.min(1.0, data.breakProgress + 1.0 / requiredTicks);
-        data.breakProgressTick = clientTick;
-    }
-
-    private static boolean registerEarlyBreak(PlayerData data, long now) {
-        if (data.earlyBreakWindowNanos == 0
-                || now - data.earlyBreakWindowNanos > 5_000_000_000L) {
-            data.earlyBreakWindowNanos = now;
-            data.earlyBreakAttempts = 0;
-        }
-        data.earlyBreakAttempts++;
-        if (data.earlyBreakAttempts < 8) return false;
-        data.earlyBreakAttempts = 0;
-        data.earlyBreakWindowNanos = now;
-        return true;
     }
 
     private static Block clientBreakBlock(Player player, PlayerData data, Vector3i position) {

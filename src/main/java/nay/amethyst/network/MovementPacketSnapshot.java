@@ -1,9 +1,9 @@
 package nay.amethyst.network;
 
-import org.powernukkitx.math.Vector3;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
+import org.powernukkitx.math.Vector3;
 
 import java.util.Set;
 

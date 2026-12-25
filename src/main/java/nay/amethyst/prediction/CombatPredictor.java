@@ -6,11 +6,9 @@ import nay.amethyst.world.Aabb;
 import nay.amethyst.world.ClientEntityView;
 import nay.amethyst.world.EntityFrame;
 import nay.amethyst.world.WorldFrame;
-import org.powernukkitx.math.Vector3;
 import org.powernukkitx.Player;
 import org.powernukkitx.entity.Entity;
-import org.powernukkitx.math.AxisAlignedBB;
-import org.powernukkitx.math.SimpleAxisAlignedBB;
+import org.powernukkitx.math.Vector3;
 
 import java.util.List;
 

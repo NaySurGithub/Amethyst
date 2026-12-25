@@ -1,7 +1,7 @@
 package nay.amethyst.world;
 
-import org.powernukkitx.math.Vector3;
 import org.powernukkitx.math.AxisAlignedBB;
+import org.powernukkitx.math.Vector3;
 
 public record Aabb(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
     private static final double EPSILON = 1.0E-7;
@@ -12,16 +12,6 @@ public record Aabb(double minX, double minY, double minZ, double maxX, double ma
 
     public Aabb offset(double x, double y, double z) {
         return new Aabb(minX + x, minY + y, minZ + z, maxX + x, maxY + y, maxZ + z);
-    }
-
-    public Aabb stretch(Vector3 movement) {
-        return new Aabb(
-                movement.x < 0 ? minX + movement.x : minX,
-                movement.y < 0 ? minY + movement.y : minY,
-                movement.z < 0 ? minZ + movement.z : minZ,
-                movement.x > 0 ? maxX + movement.x : maxX,
-                movement.y > 0 ? maxY + movement.y : maxY,
-                movement.z > 0 ? maxZ + movement.z : maxZ);
     }
 
     public Aabb expand(double amount) {
@@ -39,27 +29,6 @@ public record Aabb(double minX, double minY, double minZ, double maxX, double ma
         return other.minX >= minX && other.maxX <= maxX
                 && other.minY >= minY && other.maxY <= maxY
                 && other.minZ >= minZ && other.maxZ <= maxZ;
-    }
-
-    public double calculateXOffset(Aabb moving, double offset) {
-        if (moving.maxY <= minY || moving.minY >= maxY || moving.maxZ <= minZ || moving.minZ >= maxZ) return offset;
-        if (offset > 0 && moving.maxX <= minX) offset = Math.min(offset, minX - moving.maxX);
-        else if (offset < 0 && moving.minX >= maxX) offset = Math.max(offset, maxX - moving.minX);
-        return Math.abs(offset) < EPSILON ? 0 : offset;
-    }
-
-    public double calculateYOffset(Aabb moving, double offset) {
-        if (moving.maxX <= minX || moving.minX >= maxX || moving.maxZ <= minZ || moving.minZ >= maxZ) return offset;
-        if (offset > 0 && moving.maxY <= minY) offset = Math.min(offset, minY - moving.maxY);
-        else if (offset < 0 && moving.minY >= maxY) offset = Math.max(offset, maxY - moving.minY);
-        return Math.abs(offset) < EPSILON ? 0 : offset;
-    }
-
-    public double calculateZOffset(Aabb moving, double offset) {
-        if (moving.maxX <= minX || moving.minX >= maxX || moving.maxY <= minY || moving.minY >= maxY) return offset;
-        if (offset > 0 && moving.maxZ <= minZ) offset = Math.min(offset, minZ - moving.maxZ);
-        else if (offset < 0 && moving.minZ >= maxZ) offset = Math.max(offset, maxZ - moving.minZ);
-        return Math.abs(offset) < EPSILON ? 0 : offset;
     }
 
     public double distanceTo(double x, double y, double z) {

@@ -1,6 +1,5 @@
 package nay.amethyst.network;
 
-import nay.amethyst.player.PlayerData;
 import org.powernukkitx.Player;
 
 public final class NetworkCheckSupport {
@@ -10,20 +9,9 @@ public final class NetworkCheckSupport {
     public static long ping(Player player) {
         try {
             return Math.max(0, player.getPing());
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException | LinkageError ignored) {
             return 0;
         }
-    }
-
-    public static int velocityWindow(Player player, PlayerData data) {
-        long latency = Math.max(ping(player), data.network.stackLatencyMillis());
-        return Math.max(6, Math.min(40, 6 + (int) Math.ceil(latency / 50.0)));
-    }
-
-    public static long velocityMinimumAgeNanos(Player player, PlayerData data) {
-        long latency = Math.max(ping(player), data.network.stackLatencyMillis());
-        long millis = Math.max(750, latency * 3L + 250);
-        return millis * 1_000_000L;
     }
 
     public static boolean versionAtLeast(String version, int major, int minor, int patch) {

@@ -11,7 +11,6 @@ public final class MovementConstants {
     public static final float NORMAL_GRAVITY = 0.08f;
     public static final float SLOW_FALLING_GRAVITY = 0.01f;
     public static final float GRAVITY_MULTIPLIER = 0.98f;
-    public static final float LEVITATION_MULTIPLIER = 0.05f;
     public static final float STEP_HEIGHT = 0.5625f;
     public static final float SLIDE_OFFSET_MULTIPLIER = 0.4f;
     public static final float CLIMB_SPEED = 0.2f;

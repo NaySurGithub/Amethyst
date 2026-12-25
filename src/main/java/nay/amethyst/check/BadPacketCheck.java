@@ -1,11 +1,8 @@
 package nay.amethyst.check;
 
-import nay.amethyst.player.GraceReason;
 import nay.amethyst.player.PlayerData;
 import org.cloudburstmc.math.vector.Vector2f;
 import org.cloudburstmc.math.vector.Vector3f;
-import org.cloudburstmc.protocol.bedrock.packet.RequestChunkRadiusPacket;
-import org.powernukkitx.entity.Entity;
 import org.cloudburstmc.protocol.bedrock.data.PlayerActionType;
 import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
 import org.cloudburstmc.protocol.bedrock.data.PlayerBlockActionData;
@@ -23,15 +20,19 @@ import org.cloudburstmc.protocol.bedrock.packet.BedrockPacket;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryTransactionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.ItemStackRequestPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MobEquipmentPacket;
+import org.cloudburstmc.protocol.bedrock.packet.MoveActorAbsolutePacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerActionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
+import org.cloudburstmc.protocol.bedrock.packet.RequestChunkRadiusPacket;
 import org.powernukkitx.Player;
+import org.powernukkitx.entity.Entity;
 
 public final class BadPacketCheck {
     private static final int MINIMUM_CHUNK_RADIUS = 1;
     private static final int MAXIMUM_CHUNK_RADIUS = 96;
     private static final int VOID_MARGIN = 512;
     private static final double HORIZONTAL_LIMIT = 30_000_000.0;
+    private static final long DISMOUNT_GRACE_NANOS = 1_500_000_000L;
     private static final int VEHICLE_CLAIM_TICKS = 10;
 
     public Result inspect(Player player, PlayerData data, BedrockPacket packet) {
@@ -39,6 +40,12 @@ public final class BadPacketCheck {
         if (packet instanceof InventoryTransactionPacket transaction) return inspectTransaction(player, data, transaction);
         if (packet instanceof ItemStackRequestPacket request) return inspectStackRequests(player, request.getRequests());
         if (packet instanceof PlayerActionPacket action) return inspectPlayerAction(player, action);
+        if (packet instanceof MoveActorAbsolutePacket movement && movement.getMoveData() != null
+                && !data.inGrace() && !data.hasMovementCorrection()) {
+            Entity vehicle = player.getRiding();
+            return inspectActorMovement(movement.getMoveData().getActorRuntimeID(),
+                    vehicle == null ? null : vehicle.getId(), data.lastRidingNanos, System.nanoTime());
+        }
         if (packet instanceof MobEquipmentPacket equipment && !hotbarSlot(equipment.getSelectedSlot())) {
             return result(CheckType.BAD_PACKET_I, "hotbar-slot=" + equipment.getSelectedSlot());
         }
@@ -49,6 +56,14 @@ public final class BadPacketCheck {
             }
         }
         return null;
+    }
+
+    static Result inspectActorMovement(long actor, Long vehicle, long lastRidingNanos, long now) {
+        if (vehicle != null && actor == vehicle) return null;
+        if (vehicle == null && lastRidingNanos != 0 && now - lastRidingNanos <= DISMOUNT_GRACE_NANOS) {
+            return null;
+        }
+        return result(CheckType.BAD_PACKET_N, "actor=" + actor + " vehicle=" + vehicle);
     }
 
     private static Result inspectVehicleClaim(Player player, PlayerData data,
@@ -105,7 +120,7 @@ public final class BadPacketCheck {
             return result(CheckType.BAD_PACKET_H, "move-vector=" + move);
         }
 
-        if (!data.inGrace() && !data.inGrace(GraceReason.SERVER_CORRECTION)) {
+        if (!data.inGrace() && !data.hasMovementCorrection()) {
             Result bounds = inspectPositionBounds(player, packet);
             if (bounds != null) return bounds;
             Result vehicle = inspectVehicleClaim(player, data, packet);
@@ -121,6 +136,7 @@ public final class BadPacketCheck {
             Result transaction = inspectItemUse(player, data, itemUse, false);
             if (transaction != null) return transaction;
             if (packet.getInputData().contains(PlayerAuthInputData.PERFORM_ITEM_INTERACTION)
+                    && itemUse.getActionType() != ItemUseActionType.USE
                     && !validFace(itemUse.getFace())) {
                 return result(CheckType.BAD_PACKET_J, "block-face=" + itemUse.getFace());
             }
@@ -161,9 +177,10 @@ public final class BadPacketCheck {
 
     private static Result inspectItemUse(Player player, PlayerData data, ItemUseInventoryTransaction transaction,
                                           boolean validateInventoryFace) {
-        ScaffoldCheck.Result scaffold = ScaffoldCheck.inspect(player, data, transaction);
-        if (scaffold != null) return result(CheckType.SCAFFOLD_A, scaffold.detail());
         if (transaction.getActionType() == ItemUseActionType.PLACE) {
+            if (ScaffoldCheck.invalidClick(transaction.getClickPosition())) {
+                return result(CheckType.SCAFFOLD_A, "invalid click=" + transaction.getClickPosition());
+            }
             WeirdPlaceCheck.Result weird = WeirdPlaceCheck.inspect(player, data, transaction);
             if (weird != null) return result(CheckType.BAD_PACKET_M, weird.detail());
         }

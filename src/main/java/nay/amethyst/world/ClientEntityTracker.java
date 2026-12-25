@@ -1,9 +1,9 @@
 package nay.amethyst.world;
 
-import org.powernukkitx.math.Vector3;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.protocol.bedrock.data.actor.ActorDataMap;
 import org.cloudburstmc.protocol.bedrock.data.actor.ActorDataTypes;
+import org.powernukkitx.math.Vector3;
 
 import java.util.ArrayList;
 import java.util.HashMap;

@@ -54,10 +54,10 @@ public final class AuthoritativeMovementPipeline {
 
         // too far to be this tick's movement: the client is not followed, it is sent back
         boolean desynced = simulation.reliable() && !hadTeleport
-                && state.pendingTeleports() == 0 && state.pendingCorrections() == 0
+                && state.pendingTeleports() == 0
                 && !state.immobile() && positionDifference.length() > DESYNC_OFFSET;
         boolean anchored = simulation.reliable() && !hadTeleport && !hadKnockback
-                && state.pendingTeleports() == 0 && state.pendingCorrections() == 0
+                && state.pendingTeleports() == 0
                 && !state.immobile() && !desynced;
         if (anchored) {
             state.position(state.client().position());
@@ -70,13 +70,10 @@ public final class AuthoritativeMovementPipeline {
             state.velocity(capped(state.client().velocity(), state.velocity().length()));
         }
 
-        if (!correctionRequired && !needsCorrection && !hadTeleport && !hadKnockback
-                && state.pendingCorrections() == 0) {
-            boolean wasCoolingDown = state.correctionCooldown();
-            state.correctionCooldown(false);
+        if (!correctionRequired && !needsCorrection && !hadTeleport && !hadKnockback) {
             boolean serverInsideBlocks = !world.collisionBoxes(state.boundingBox()).isEmpty();
             boolean clientInsideBlocks = !world.collisionBoxes(state.clientBoundingBox()).isEmpty();
-            if (!wasCoolingDown && state.pendingTeleports() == 0 && !state.immobile()
+            if (state.pendingTeleports() == 0 && !state.immobile()
                     && serverInsideBlocks == clientInsideBlocks
                     && options.acceptClientVelocity()
                     && velocityDifference.length() < options.velocityAcceptanceThreshold()) {

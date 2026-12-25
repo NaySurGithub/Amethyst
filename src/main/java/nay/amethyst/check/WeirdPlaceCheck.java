@@ -21,7 +21,7 @@ public final class WeirdPlaceCheck {
                                  ItemUseInventoryTransaction transaction) {
         Vector3i block = transaction.getPosition();
         Vector3f click = transaction.getClickPosition();
-        if (block == null || click == null || data.inGrace()
+        if (block == null || click == null || click.lengthSquared() == 0 || data.inGrace()
                 || data.badPacketMExempt(System.nanoTime())) {
             return null;
         }
@@ -74,7 +74,6 @@ public final class WeirdPlaceCheck {
             return null;
         }
 
-        //ong this shit is a crazy method
         if (sent.getCount() <= 1) {
             return null;
         }

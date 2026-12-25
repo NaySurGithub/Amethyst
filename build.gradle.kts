@@ -19,12 +19,14 @@ repositories {
     }
 }
 
-val bundled: Configuration by configurations.creating
+val bundled = configurations.create("bundled")
 
 dependencies {
     implementation(project(":amethyst-simulation"))
     bundled(project(":amethyst-simulation"))
     compileOnly("org.powernukkitx:server:stable-SNAPSHOT")
+    // Use the server API and packet models in tests without loading the server runtime.
+    testImplementation(files(configurations.compileClasspath))
     testImplementation(platform("org.junit:junit-bom:5.11.3"))
     testImplementation("org.junit.jupiter:junit-jupiter")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

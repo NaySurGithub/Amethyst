@@ -6,29 +6,28 @@ import nay.amethyst.player.GraceReason;
 import nay.amethyst.player.PlayerData;
 import nay.amethyst.prediction.VehiclePredictionResult;
 import nay.amethyst.prediction.VehiclePredictor;
-import nay.amethyst.world.FrameWorldView;
 import nay.amethyst.simulation.movement.FloatVector;
 import nay.amethyst.simulation.movement.MovementConstants;
 import nay.amethyst.simulation.movement.MovementInputFlag;
 import nay.amethyst.simulation.movement.MovementInputFrame;
 import nay.amethyst.simulation.movement.MovementPipelineResult;
+import nay.amethyst.world.FrameWorldView;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.cloudburstmc.protocol.bedrock.data.GameType;
 import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
-import org.cloudburstmc.protocol.bedrock.data.payload.inventory.transaction.data.ItemUseInventoryTransaction;
 import org.cloudburstmc.protocol.bedrock.data.payload.inventory.transaction.ItemUseActionType;
+import org.cloudburstmc.protocol.bedrock.data.payload.inventory.transaction.data.ItemUseInventoryTransaction;
 import org.cloudburstmc.protocol.bedrock.packet.InventoryTransactionPacket;
 import org.cloudburstmc.protocol.bedrock.packet.PlayerAuthInputPacket;
 import org.powernukkitx.Player;
 import org.powernukkitx.entity.Entity;
 import org.powernukkitx.entity.effect.EffectType;
-import org.powernukkitx.event.server.PacketReceiveEvent;
 import org.powernukkitx.event.player.PlayerTeleportEvent;
-import org.powernukkitx.item.ItemID;
+import org.powernukkitx.event.server.PacketReceiveEvent;
 import org.powernukkitx.item.Item;
+import org.powernukkitx.item.ItemID;
 import org.powernukkitx.item.enchantment.Enchantment;
 import org.powernukkitx.level.Location;
-import org.powernukkitx.level.GameRule;
 import org.powernukkitx.math.Vector3;
 
 import java.util.ArrayList;
@@ -116,10 +115,12 @@ public final class MovementPacketProcessor {
         }
 
         data.inputSequence++;
-        if (data.predictedOnGround) {
-            data.lastGroundedInputSequence = data.inputSequence;
-        }
-        if (validatePendingFall(event, player, data, tick)) {
+        var fall = data.noFall().validate(tick, data.inputSequence, System.nanoTime());
+        if (fall != null) {
+            String detail = "distance=" + NetworkCheckSupport.format(fall.distance())
+                    + " expected-damage=" + NetworkCheckSupport.format(fall.expectedDamage())
+                    + " received-damage=" + NetworkCheckSupport.format(fall.receivedDamage());
+            violations.fail(event, player, data, CheckType.NO_FALL_A, 1, detail, true, true);
             return;
         }
         blockProcessor.inspectActions(event, player, data, packet, clientPosition);
@@ -133,7 +134,7 @@ public final class MovementPacketProcessor {
         }
         if (data.vehicleId != -1) {
             data.resetVehicle();
-            data.resetFall();
+            data.noFall().reset();
             data.lastPosition = null;
             data.authoritativePosition = null;
             data.resetMovementPipeline();
@@ -142,8 +143,8 @@ public final class MovementPacketProcessor {
         MovementInputFrame input = MovementInputAdapter.capture(packet);
         updateClientPose(data, input);
         synchronizeMotionContext(player, data);
-        if (!data.hasPendingTeleport() && data.motion.pendingTeleports() > 0) {
-            data.motion.clearPendingTeleports();
+        if (!data.hasPendingTeleport() && data.motion().pendingTeleports() > 0) {
+            data.motion().clearPendingTeleports();
         }
         Vector3 observedDelta = new Vector3(delta.getX(), delta.getY(), delta.getZ());
         Vector3 observedMovement = data.lastPosition == null ? observedDelta : new Vector3(
@@ -158,13 +159,13 @@ public final class MovementPacketProcessor {
         endBedGraceAwayFromBed(data, clientPosition);
         boolean bypassed = data.inGrace() || serverMotionRecovery;
         if (bypassed) {
-            data.motion.ready(false);
-            data.motion.updateInput(input);
-            data.motion.resetToClient();
-            data.motion.finishInput();
+            data.motion().ready(false);
+            data.motion().updateInput(input);
+            data.motion().resetToClient();
+            data.motion().finishInput();
             acceptPipelineState(data, clientPosition, delta, player.isOnGround());
         } else {
-            data.motion.ready(true);
+            data.motion().ready(true);
             ensureMovementWorldFrame(player, data, tick, clientPosition, rotation);
             if (data.history.worldChanged(data.clientWorld)) {
                 captureMovementWorldFrame(player, data, tick, clientPosition, rotation);
@@ -174,19 +175,16 @@ public final class MovementPacketProcessor {
                 acceptPipelineState(data, clientPosition, delta, player.isOnGround());
             } else {
                 boolean previousGround = data.predictedOnGround;
-                MovementPipelineResult result = data.movementPipeline.handle(
-                        input, new FrameWorldView(worldFrame, data.motion));
+                MovementPipelineResult result = data.movementPipeline().handle(
+                        input, new FrameWorldView(worldFrame, data.motion()));
                 FloatVector forwarded = result.forwardedPosition();
                 packet.setPosition(Vector3f.from(forwarded.x(), forwarded.y(), forwarded.z()));
                 data.authoritativePosition = new Vector3(forwarded.x(), forwarded.y(), forwarded.z());
                 data.predictedVelocity = new Vector3(result.authoritativeVelocity().x(),
                         result.authoritativeVelocity().y(), result.authoritativeVelocity().z());
                 data.predictedOnGround = result.onGround();
-                data.predictedHorizontalCollision = data.motion.collideX()
-                        || data.motion.collideZ();
-                data.penetratedLastFrame = data.motion.penetratedLastFrame();
-                data.stuckInCollider = data.motion.stuckInCollider();
-                if (data.motion.wearingElytra() && !result.onGround()) {
+                data.stuckInCollider = data.motion().stuckInCollider();
+                if (data.motion().wearingElytra() && !result.onGround()) {
                     data.lastGlideTick = data.lastTick;
                 }
                 if (result.desynced() && !beyondSimulatedSpeed(player)) {
@@ -218,10 +216,10 @@ public final class MovementPacketProcessor {
                     }
                 }
                 if (result.offset() > MovementConstants.CORRECTION_THRESHOLD) {
-                    data.resetFall();
+                    data.noFall().reset();
                 } else {
-                    updateFallPrediction(player, data, packet.getPosition(),
-                            previousGround, result.onGround(), tick);
+                    data.noFall().update(player, data.lastPosition, packet.getPosition(),
+                            previousGround, result.onGround(), tick, data.inputSequence);
                 }
             }
         }
@@ -262,7 +260,7 @@ public final class MovementPacketProcessor {
         PlayerData data = players.get(player.getUniqueId());
         if (data == null || !data.joined) return;
         data.movementPacketDropped = true;
-        double vl = data.violations.merge(result.check().id(), result.violationAmount(), Double::sum);
+        double vl = data.violations().add(result.check(), result.violationAmount());
         long now = System.nanoTime();
         if (now - data.lastAlertNanos > 300_000_000L) {
             plugin.alert(player, result.check(), vl, result.detail());
@@ -292,34 +290,34 @@ public final class MovementPacketProcessor {
     }
 
     public void trackGlideBoost(Player player, PlayerData data, InventoryTransactionPacket packet) {
-        if (!data.motion.gliding()
+        if (!data.motion().gliding()
                 || !(packet.getTransaction() instanceof ItemUseInventoryTransaction transaction)
                 || transaction.getActionType() != ItemUseActionType.USE) return;
         var item = player.getInventory().getItemInMainHand();
         if (item != null && ItemID.FIREWORK_ROCKET.equals(item.getId())) {
-            data.motion.glideBoostTicks(MovementConstants.GLIDE_BOOST_TICKS);
+            data.motion().glideBoostTicks(MovementConstants.GLIDE_BOOST_TICKS);
         }
     }
 
     private void synchronizeMotionContext(Player player, PlayerData data) {
         int jumpBoostLevel = player.hasEffect(EffectType.JUMP_BOOST)
                 ? player.getEffect(EffectType.JUMP_BOOST).getLevel() : 0;
-        if (jumpBoostLevel != data.motion.jumpBoostLevel()) {
-            data.motion.jumpBoostLevel(jumpBoostLevel);
+        if (jumpBoostLevel != data.motion().jumpBoostLevel()) {
+            data.motion().jumpBoostLevel(jumpBoostLevel);
         }
         float serverMovementSpeed = player.getMovementSpeed();
         if (Float.isFinite(serverMovementSpeed)
-                && Math.abs(serverMovementSpeed - data.motion.movementSpeed()) > 1.0E-6f) {
-            data.motion.movementSpeed(serverMovementSpeed);
+                && Math.abs(serverMovementSpeed - data.motion().movementSpeed()) > 1.0E-6f) {
+            data.motion().movementSpeed(serverMovementSpeed);
             float defaultMovementSpeed = player.getMovementSpeedDefault();
             if (Float.isFinite(defaultMovementSpeed) && defaultMovementSpeed > 0.0f) {
-                data.motion.defaultMovementSpeed(defaultMovementSpeed);
+                data.motion().defaultMovementSpeed(defaultMovementSpeed);
             }
         }
         float width = (float) (Double.isFinite(data.clientWidth)
                 ? data.clientWidth : player.getWidth());
         float height;
-        if (data.clientSwimming && (data.motion.inWater() || data.motion.nearFluid())) {
+        if (data.clientSwimming && (data.motion().inWater() || data.motion().nearFluid())) {
             height = player.getSwimmingHeight();
         } else if (data.predictedSneaking) {
             height = player.getSneakingHeight();
@@ -330,23 +328,23 @@ public final class MovementPacketProcessor {
         }
         float scale = (float) (Double.isFinite(data.clientScale)
                 ? data.clientScale : player.getScale());
-        data.motion.size(width, height, scale);
-        data.motion.wearingElytra(data.clientPlayer.wearingElytra());
-        data.motion.wearingLeatherBoots(data.clientPlayer.wearingLeatherBoots());
+        data.motion().size(width, height, scale);
+        data.motion().wearingElytra(data.clientPlayer.wearingElytra());
+        data.motion().wearingLeatherBoots(data.clientPlayer.wearingLeatherBoots());
         Item boots = player.getInventory().getBoots();
-        data.motion.depthStrider(boots == null || boots.isNull()
+        data.motion().depthStrider(boots == null || boots.isNull()
                 ? 0 : boots.getEnchantmentLevel(Enchantment.ID_WATER_WALKER));
-        data.motion.soulSpeed(boots != null && !boots.isNull()
+        data.motion().soulSpeed(boots != null && !boots.isNull()
                 && boots.getEnchantmentLevel(Enchantment.ID_SOUL_SPEED) > 0);
         Item leggings = player.getInventory().getLeggings();
-        data.motion.swiftSneakLevel(leggings == null || leggings.isNull()
+        data.motion().swiftSneakLevel(leggings == null || leggings.isNull()
                 ? 0 : leggings.getEnchantmentLevel(Enchantment.ID_SWIFT_SNEAK));
-        data.motion.weaving(player.hasEffect(EffectType.WEAVING));
+        data.motion().weaving(player.hasEffect(EffectType.WEAVING));
         GameType gameType = data.clientPlayer.gameType();
-        data.motion.supportedGameMode(gameType == GameType.SURVIVAL
+        data.motion().supportedGameMode(gameType == GameType.SURVIVAL
                 || gameType == GameType.ADVENTURE);
-        data.motion.legacySlideOffset(false);
-        data.motion.modernSprintTiming(true);
+        data.motion().legacySlideOffset(false);
+        data.motion().modernSprintTiming(true);
     }
 
     private static void updateClientPose(PlayerData data, MovementInputFrame input) {
@@ -373,18 +371,16 @@ public final class MovementPacketProcessor {
         FloatVector feet = new FloatVector(position.getX(),
                 position.getY() - MovementConstants.PLAYER_HEIGHT_OFFSET,
                 position.getZ());
-        if (!data.motion.initialized()) {
-            data.motion.initialize(feet, onGround);
+        if (!data.motion().initialized()) {
+            data.motion().initialize(feet, onGround);
         } else {
-            data.motion.onGround(onGround);
+            data.motion().onGround(onGround);
         }
         data.predictedVelocity = new Vector3(velocity.getX(), velocity.getY(), velocity.getZ());
         data.predictedOnGround = onGround;
-        data.predictedHorizontalCollision = false;
         data.authoritativePosition = new Vector3(position.getX(), position.getY(), position.getZ());
-        data.penetratedLastFrame = false;
         data.stuckInCollider = false;
-        data.resetFall();
+        data.noFall().reset();
     }
 
     /** Flags a player travelling through full solid blocks. */
@@ -466,8 +462,8 @@ public final class MovementPacketProcessor {
                 || data.hasPendingTeleport() || data.nearServerMotionTick
                 || result.ticksSinceImpulse() < IMPULSE_TOLERANCE_TICKS
                 || !result.anchored() || result.inFluid() || result.onGround()
-                || data.motion.riptideActive() || data.motion.gliding()
-                || data.motion.wearingElytra() || player.getAllowFlight()
+                || data.motion().riptideActive() || data.motion().gliding()
+                || data.motion().wearingElytra() || player.getAllowFlight()
                 || player.isFlying() || player.isSpectator() || player.isCreative()
                 || player.getRiding() != null;
         boolean stalled = !exempt
@@ -493,7 +489,7 @@ public final class MovementPacketProcessor {
     }
 
     private void inspectSprint(PacketReceiveEvent event, Player player, PlayerData data) {
-        boolean sprinting = data.motion.sprinting();
+        boolean sprinting = data.motion().sprinting();
         boolean startedSprinting = sprinting && !data.wasSprinting;
         data.wasSprinting = sprinting;
 
@@ -504,7 +500,7 @@ public final class MovementPacketProcessor {
             return;
         }
 
-        if (!data.motion.wearingElytra()
+        if (!data.motion().wearingElytra()
                 && player.getFoodData().getFood() <= SPRINT_MINIMUM_FOOD) {
             if (++data.sprintFoodBuffer >= SPRINT_TICKS) {
                 data.sprintFoodBuffer = 0;
@@ -515,7 +511,7 @@ public final class MovementPacketProcessor {
             data.sprintFoodBuffer = 0;
         }
 
-        if (data.motion.consuming()) {
+        if (data.motion().consuming()) {
             if (++data.sprintUseBuffer >= SPRINT_TICKS) {
                 data.sprintUseBuffer = 0;
                 violations.fail(event, player, data, CheckType.SPRINT_B, 1, "using an item", false, true);
@@ -702,7 +698,7 @@ public final class MovementPacketProcessor {
                         + (data.nearServerMotionTick ? " impulse" : "")
                         + " tick=" + result.tick(), false, false);
 
-        double vls = data.violations.getOrDefault(CheckType.SIMULATION.id(), 0.0);
+        double vls = data.violations().level(CheckType.SIMULATION);
         if (vls >= Math.max(1.0, plugin.settings().setbackViolations())) {
             scheduleMovementCorrection(player, data);
         }
@@ -718,7 +714,7 @@ public final class MovementPacketProcessor {
             data.vehicleId = vehicle.getId();
             data.lastTick = tick;
             data.predictedVehicleVelocity = new Vector3(vehicle.motionX, vehicle.motionY, vehicle.motionZ);
-            data.resetFall();
+            data.noFall().reset();
             return;
         }
 
@@ -729,7 +725,7 @@ public final class MovementPacketProcessor {
             data.vehicleInputConfirmed = false;
             data.vehicleWarmupPackets = 0;
             data.lastTick = tick;
-            data.resetFall();
+            data.noFall().reset();
             return;
         }
         if (predictedId != vehicle.getId()) {
@@ -742,7 +738,7 @@ public final class MovementPacketProcessor {
             data.lastPosition = position;
             data.lastTick = tick;
             data.predictedVehicleVelocity = new Vector3(vehicle.motionX, vehicle.motionY, vehicle.motionZ);
-            data.resetFall();
+            data.noFall().reset();
             return;
         }
         if (data.vehicleWarmupPackets > 0) {
@@ -752,7 +748,7 @@ public final class MovementPacketProcessor {
             data.vehicleWarmupPackets--;
             data.lastPosition = position;
             data.lastTick = tick;
-            data.resetFall();
+            data.noFall().reset();
             return;
         }
 
@@ -786,7 +782,7 @@ public final class MovementPacketProcessor {
         data.predictedOnGround = vehicle.isOnGround();
         data.lastPosition = position;
         data.lastTick = tick;
-        data.resetFall();
+        data.noFall().reset();
         if (!data.inGrace()) {
             var combatRotation = packet.getInteractRotation();
             float combatYaw = combatRotation == null || !Float.isFinite(combatRotation.getY())
@@ -799,86 +795,10 @@ public final class MovementPacketProcessor {
         }
     }
 
-    private boolean validatePendingFall(PacketReceiveEvent event, Player player, PlayerData data, long tick) {
-        if (data.pendingFallTick < 0 || tick <= data.pendingFallTick
-                || data.inputSequence - data.pendingFallInputSequence < 3
-                || System.nanoTime() < data.pendingFallDeadlineNanos) return false;
-        boolean serverExpectsDamage = data.pendingFallDamage > 0
-                && data.fallEventObserved
-                && !data.fallEventCancelled
-                && data.observedServerFallDistance > 3.255;
-        boolean invalid = serverExpectsDamage && !data.fallDamageObserved;
-        String detail = "distance=" + NetworkCheckSupport.format(data.pendingFallDistance)
-                + " expected-damage=" + NetworkCheckSupport.format(data.pendingFallDamage)
-                + " received-damage=" + NetworkCheckSupport.format(data.observedFallDamage);
-        data.resetFall();
-        if (!invalid) {
-            data.noFallBuffer = Math.max(0, data.noFallBuffer - 1);
-            return false;
-        }
-        if (++data.noFallBuffer < 2) return false;
-        data.noFallBuffer = 1;
-        violations.fail(event, player, data, CheckType.NO_FALL_A, 1, detail, true, true);
-        return true;
-    }
-
-    private static void updateFallPrediction(Player player, PlayerData data, Vector3f position,
-                                             boolean previousGround, boolean onGround, long tick) {
-        if (fallResetEnvironment(player, position)) {
-            data.resetFall();
-            return;
-        }
-        double deltaY = data.lastPosition == null ? 0 : position.getY() - data.lastPosition.getY();
-        if (deltaY > 0) data.simulatedFallDistance = 0;
-        else if (!onGround && deltaY < 0) data.simulatedFallDistance += -deltaY;
-
-        if (!previousGround && onGround && data.simulatedFallDistance > 3.255) {
-            double distance = data.simulatedFallDistance;
-            int jumpLevel = player.hasEffect(EffectType.JUMP_BOOST)
-                    ? player.getEffect(EffectType.JUMP_BOOST).getLevel() : 0;
-            int feetY = (int) Math.floor(position.getY() - player.getBaseOffset());
-            var below = player.getLevel().getBlock((int) Math.floor(position.getX()), feetY - 1,
-                    (int) Math.floor(position.getZ()));
-            boolean fallDamage = player.getLevel().getGameRules().getBoolean(GameRule.FALL_DAMAGE)
-                    && below.useDefaultFallDamage();
-            data.pendingFallDamage = fallDamage ? Math.max(0, distance - 3.255 - jumpLevel) : 0;
-            if (data.pendingFallDamage <= 0) {
-                data.resetFall();
-                return;
-            }
-            data.pendingFallDistance = distance;
-            data.pendingFallTick = tick;
-            data.pendingFallInputSequence = data.inputSequence;
-            data.pendingFallDeadlineNanos = System.nanoTime() + 750_000_000L;
-            data.fallEventObserved = false;
-            data.fallEventCancelled = false;
-            data.observedServerFallDistance = 0;
-            data.fallDamageObserved = false;
-            data.observedFallDamage = 0;
-        }
-        if (onGround) data.simulatedFallDistance = 0;
-    }
-
-    private static boolean fallResetEnvironment(Player player, Vector3f position) {
-        if (player.isGliding() || player.hasEffect(EffectType.SLOW_FALLING)) return true;
-        int x = (int) Math.floor(position.getX());
-        int feetY = (int) Math.floor(position.getY() - player.getBaseOffset());
-        int z = (int) Math.floor(position.getZ());
-        var inside = player.getLevel().getBlock(x, feetY, z);
-        var below = player.getLevel().getBlock(x, feetY - 1, z);
-        String insideId = inside.getId();
-        String belowId = below.getId();
-        return player.isTouchingWater() || player.isInsideOfWater() || player.isInsideOfLava()
-                || insideId.contains("water") || insideId.contains("lava") || inside.canBeClimbed()
-                || insideId.contains("web") || insideId.contains("scaffolding")
-                || insideId.contains("powder_snow") || belowId.contains("slime")
-                || insideId.contains("fence") || belowId.contains("fence");
-    }
-
     private void applyBurstCandidates(PlayerData data, Vector3 observedMovement) {
-        Vector3 pending = data.motion.hasKnockback()
-                ? new Vector3(data.motion.knockback().x(), data.motion.knockback().y(),
-                        data.motion.knockback().z())
+        Vector3 pending = data.motion().hasKnockback()
+                ? new Vector3(data.motion().knockback().x(), data.motion().knockback().y(),
+                        data.motion().knockback().z())
                 : null;
 
         Vector3 best = null;
@@ -932,10 +852,10 @@ public final class MovementPacketProcessor {
             return;
         }
 
-        data.motion.knockback(new FloatVector((float) best.x, (float) best.y,
+        data.motion().knockback(new FloatVector((float) best.x, (float) best.y,
                 (float) best.z));
         if (bestIsRiptide) {
-            data.motion.startRiptide();
+            data.motion().startRiptide();
             data.clearRiptideCandidates();
         }
         data.clearWindChargeCandidates();
@@ -980,14 +900,12 @@ public final class MovementPacketProcessor {
             Location target = new Location(x, y, z, current.yaw, current.pitch,
                     current.headYaw, player.getLevel());
 
-            data.resetFall();
+            data.noFall().reset();
             data.clearVelocities();
-            data.motion.clearTransientMotion();
-            data.motion.onGround(onGround);
+            data.motion().clearTransientMotion();
+            data.motion().onGround(onGround);
             data.predictedVelocity = Vector3.ZERO;
             data.predictedOnGround = onGround;
-            data.predictedHorizontalCollision = false;
-            data.penetratedLastFrame = false;
             data.stuckInCollider = false;
             data.simulationMismatchFrames = 0;
             data.setbackTeleportPending = true;
@@ -1007,7 +925,7 @@ public final class MovementPacketProcessor {
                 long now = System.nanoTime();
                 data.exemptBreakReach(now);
                 data.exemptBadPacketM(now);
-                double vl = data.violations.merge(CheckType.SIMULATION.id(), 1.0, Double::sum);
+                double vl = data.violations().add(CheckType.SIMULATION, 1.0);
                 plugin.alert(player, CheckType.SIMULATION, vl, detail);
                 data.lastAlertNanos = now;
             }

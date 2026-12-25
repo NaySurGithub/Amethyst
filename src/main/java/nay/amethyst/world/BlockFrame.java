@@ -1,6 +1,5 @@
 package nay.amethyst.world;
 
-import org.powernukkitx.math.Vector3;
 import org.powernukkitx.block.Block;
 import org.powernukkitx.block.BlockBamboo;
 import org.powernukkitx.block.BlockBubbleColumn;
@@ -8,6 +7,7 @@ import org.powernukkitx.block.BlockFenceGate;
 import org.powernukkitx.block.BlockLiquid;
 import org.powernukkitx.block.BlockStairs;
 import org.powernukkitx.math.AxisAlignedBB;
+import org.powernukkitx.math.Vector3;
 
 import java.util.ArrayList;
 import java.util.List;

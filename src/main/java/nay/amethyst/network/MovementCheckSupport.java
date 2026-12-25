@@ -1,20 +1,18 @@
 package nay.amethyst.network;
 
 import nay.amethyst.check.CheckType;
-import nay.amethyst.player.PlayerData;
 import nay.amethyst.world.Aabb;
 import nay.amethyst.world.BlockFrame;
 import nay.amethyst.world.BlockPos;
 import nay.amethyst.world.WorldFrame;
-import org.powernukkitx.math.Vector3;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.powernukkitx.Player;
-import org.powernukkitx.block.BlockFenceGate;
 import org.powernukkitx.block.Block;
+import org.powernukkitx.block.BlockFenceGate;
 import org.powernukkitx.block.BlockID;
+import org.powernukkitx.level.Location;
 import org.powernukkitx.math.AxisAlignedBB;
 import org.powernukkitx.math.SimpleAxisAlignedBB;
-import org.powernukkitx.level.Location;
 
 import java.util.Set;
 
@@ -37,10 +35,10 @@ public final class MovementCheckSupport {
     }
 
     public static boolean collides(Player player, Vector3f position) {
-        double half = player.getWidth() / 2.0 - 0.03;
+        double half = player.getWidth() / 2.0 - HITBOX_INSET;
         double feet = position.getY() - player.getBaseOffset();
-        AxisAlignedBB box = new SimpleAxisAlignedBB(position.getX() - half, feet + 0.03, position.getZ() - half,
-                position.getX() + half, feet + player.getHeight() - 0.03, position.getZ() + half);
+        AxisAlignedBB box = new SimpleAxisAlignedBB(position.getX() - half, feet + HITBOX_INSET, position.getZ() - half,
+                position.getX() + half, feet + player.getHeight() - HITBOX_INSET, position.getZ() + half);
         for (Block block : player.getLevel().getCollisionBlocks(box, true)) {
             if (block instanceof BlockFenceGate gate && gate.isOpen()) continue;
             return true;
@@ -110,7 +108,7 @@ public final class MovementCheckSupport {
         return false;
     }
 
-    private static boolean isFullCube(BlockFrame block, int x, int y, int z) {
+    static boolean isFullCube(BlockFrame block, int x, int y, int z) {
         if (block == null || block.water() || block.lava() || block.climbable()
                 || block.stair() != null || block.collisions().size() != 1) {
             return false;
@@ -149,10 +147,6 @@ public final class MovementCheckSupport {
         double dy = ay - by;
         double dz = az - bz;
         return dx * dx + dy * dy + dz * dz;
-    }
-
-    private static int floor(float value) {
-        return (int) Math.floor(value);
     }
 
     private static int floor(double value) {

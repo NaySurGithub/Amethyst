@@ -7,16 +7,15 @@ import org.powernukkitx.entity.effect.Effect;
 import org.powernukkitx.entity.effect.EffectType;
 import org.powernukkitx.inventory.HumanInventory;
 import org.powernukkitx.item.Item;
-import org.powernukkitx.math.AxisAlignedBB;
 import org.powernukkitx.math.Vector3;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.TreeMap;
-import java.util.Collections;
 
 public final class CompensatedHistory {
     private static final int MAX_FRAMES = 20;
@@ -71,11 +70,6 @@ public final class CompensatedHistory {
                 entities, WorldFrame.solidBoxesOf(entities), cachedCollisions);
         frames.put(clientTick, frame);
         while (frames.size() > MAX_FRAMES) frames.pollFirstEntry();
-    }
-
-    public synchronized WorldFrame atOrBefore(long clientTick) {
-        Map.Entry<Long, WorldFrame> entry = frames.floorEntry(clientTick);
-        return entry == null ? null : entry.getValue();
     }
 
     public synchronized WorldFrame latest() {

@@ -1,27 +1,22 @@
 package nay.amethyst.network;
 
 import java.util.ArrayDeque;
-import java.util.List;
 import java.util.ArrayList;
+import java.util.List;
 
 public final class NetworkTimeline {
     private static final long TICK_NANOS = 50_000_000L;
-    private static final long ACK_CUTOFF_TICKS = 60;
+    private static final int MAX_STAMPS = 512;
+    private static final long DEFERRED_TIMEOUT_NANOS = 250_000_000L;
+    private static final long PROBE_INTERVAL_TICKS = 10;
+    private AcknowledgmentTimeout timeout = new AcknowledgmentTimeout();
+    private long nextTransportSampleTick;
     private final AcknowledgmentRegistry acknowledgments = new AcknowledgmentRegistry();
     private long serverTick;
-    private long clientTick;
     private long lastServerTickNanos;
     private long nextProbeTick;
-    private long lastInputServerTick = -1;
     private long stackLatencyNanos;
-    private int allowedInputs = 65535;
-    private int overBudgetInputs;
-    private int inputCount;
-    private boolean receivedFirstInput;
     private long acknowledgmentDivider = 1_000_000L;
-    private final List<Runnable> currentAcknowledgments = new ArrayList<>();
-    private AcknowledgmentType currentType = AcknowledgmentType.GENERIC;
-    private boolean acknowledgmentFlushScheduled;
     /**
      * Timer: the client's own clock, advanced 50 ms per input and pulled up to the server send
      * time of every acknowledged latency probe (the client cannot be behind a probe it answered).
@@ -30,8 +25,6 @@ public final class NetworkTimeline {
      */
     private long timerClockNanos;
     private long timerAheadNanos;
-    private static final int MAX_STAMPS = 512;
-    private static final long DEFERRED_TIMEOUT_NANOS = 250_000_000L;
     /**
      * Answered probes are read on the network thread, every other packet on the server thread a
      * little later. Each packet is numbered as it arrives, and an answered probe remembers how many
@@ -54,8 +47,8 @@ public final class NetworkTimeline {
         if (stamps.size() > MAX_STAMPS) stamps.removeFirst();
     }
 
-    /** Network thread: the callbacks of an answered probe wait for the packets that arrived before it. */
-    public synchronized void deferAcknowledged(List<Runnable> callbacks, long now) {
+    /** Keep updates behind the inbound packets already in flight when they became due. */
+    synchronized void deferAcknowledged(List<Runnable> callbacks, long now) {
         if (callbacks.isEmpty()) return;
         deferred.addLast(new Deferred(arrivedPackets, now, callbacks));
     }
@@ -78,6 +71,9 @@ public final class NetworkTimeline {
 
     /** Server thread, once a tick: what no later packet claimed, and anything left waiting too long. */
     public synchronized List<Runnable> dueAcknowledgments(long now) {
+        // Preserve processing order even if an older reply is waiting on the server thread.
+        // Expiry releases callbacks, but provides no RTT sample or timer anchor.
+        deferAcknowledged(acknowledgments.expire(now, timeout.millis() * 1_000_000L), now);
         return due(handledPackets, now - DEFERRED_TIMEOUT_NANOS);
     }
 
@@ -98,113 +94,46 @@ public final class NetworkTimeline {
                 : Math.max(1, (now - lastServerTickNanos) / TICK_NANOS);
         lastServerTickNanos = now;
         serverTick += elapsedTicks;
-        if (!receivedFirstInput) {
-            allowedInputs = 65535;
-            return;
-        }
-
-        long latencyAllowance = Math.max(0, serverTick - clientTick) + elapsedTicks;
-        long regularAllowance = Math.max(0, allowedInputs) + elapsedTicks;
-        allowedInputs = (int) Math.min(Integer.MAX_VALUE, Math.min(latencyAllowance, regularAllowance));
-        allowedInputs = Math.max(1, allowedInputs);
     }
 
-    /**
-     * Counts one client frame. An input over the tick budget is still counted: dropping it would hide
-     * a tick of movement from the simulation, which then cannot explain the position the next packet
-     * reports and blames the player for the gap. The excess is recorded instead.
-     */
-    public synchronized int acceptInput() {
-        if (!receivedFirstInput) {
-            receivedFirstInput = true;
-        }
-        if (allowedInputs > 0) {
-            allowedInputs--;
-        } else {
-            overBudgetInputs++;
-        }
-        clientTick++;
-        inputCount++;
+    /** Measure inputs at arrival, independently of server tick scheduling. */
+    public synchronized void acceptInput() {
         advanceTimerClock(System.nanoTime());
-        int elapsedTicks = (int) Math.max(1, Math.min(20, serverTick - lastInputServerTick));
-        lastInputServerTick = serverTick;
-        return elapsedTicks;
     }
 
-    public synchronized int drainOverBudgetInputs() {
-        int total = overBudgetInputs;
-        overBudgetInputs = 0;
-        return total;
+    synchronized boolean shouldSampleTransport() {
+        if (serverTick < nextTransportSampleTick) return false;
+        nextTransportSampleTick = serverTick + PROBE_INTERVAL_TICKS;
+        return true;
     }
 
-    /** Frames received since the last call. */
-    public synchronized int drainInputCount() {
-        int total = inputCount;
-        inputCount = 0;
-        return total;
+    synchronized void sampleTransport(long rttMillis, long retransmissionMillis) {
+        timeout.sampleTransport(rttMillis, retransmissionMillis);
     }
 
     public synchronized boolean shouldProbe() {
         if (serverTick < nextProbeTick) return false;
-        nextProbeTick = serverTick + 10;
+        nextProbeTick = serverTick + PROBE_INTERVAL_TICKS;
         return true;
     }
 
-    public synchronized long queueAck(long now, Runnable callback) {
-        return queueAck(now, AcknowledgmentType.GENERIC, callback);
+    synchronized long queueProbe(long now, AcknowledgmentType type, Runnable callback) {
+        return acknowledgments.queue(now, type, callback == null ? List.of() : List.of(callback));
     }
 
-    public synchronized long queueAck(long now, AcknowledgmentType type, Runnable callback) {
-        return acknowledgments.queue(now, serverTick, type, callback);
-    }
-
-    public synchronized boolean addAcknowledgment(AcknowledgmentType type, Runnable callback) {
-        if (callback != null) {
-            currentAcknowledgments.add(callback);
-        }
-        if (currentType == AcknowledgmentType.GENERIC) {
-            currentType = type;
-        }
-        if (acknowledgmentFlushScheduled) {
-            return false;
-        }
-        acknowledgmentFlushScheduled = true;
-        return true;
-    }
-
-    public synchronized long flushAcknowledgments(long now) {
-        acknowledgmentFlushScheduled = false;
-        List<Runnable> callbacks = List.copyOf(currentAcknowledgments);
-        currentAcknowledgments.clear();
-        AcknowledgmentType type = currentType;
-        currentType = AcknowledgmentType.GENERIC;
-        return acknowledgments.queue(now, serverTick, type, callbacks);
-    }
-
-    public synchronized void discardAcknowledgmentBatch() {
-        currentAcknowledgments.clear();
-        currentType = AcknowledgmentType.GENERIC;
-        acknowledgmentFlushScheduled = false;
-    }
-
-    public synchronized List<Runnable> acknowledge(long timestamp, long now) {
+    /** Network thread. Only replies to a pending server probe can advance the client view. */
+    public synchronized void receiveLatency(long timestamp, boolean request, long now) {
+        if (request || timestamp <= 0) return;
         AcknowledgmentRegistry.Acknowledged match = acknowledgments.acknowledge(timestamp);
-        if (match == null && acknowledgmentDivider > 1) {
-            long normalizedTimestamp = timestamp / acknowledgmentDivider;
-            if (normalizedTimestamp != timestamp) {
-                match = acknowledgments.acknowledge(normalizedTimestamp);
-            }
+        if (match == null && timestamp % acknowledgmentDivider == 0) {
+            match = acknowledgments.acknowledge(timestamp / acknowledgmentDivider);
         }
-        if (match == null) return List.of();
+        if (match == null) return;
 
         stackLatencyNanos = Math.max(0, now - match.sentNanos());
+        timeout.sampleResponse(stackLatencyNanos / 1_000_000L);
         if (timerClockNanos != 0) timerClockNanos = Math.max(timerClockNanos, match.sentNanos());
-        if (clientTick < match.serverTick() || clientTick >= serverTick) clientTick = match.serverTick();
-        return match.callbacks();
-    }
-
-    public synchronized List<Runnable> expireDelayedAcks() {
-        return acknowledgments.expire(serverTick, ACK_CUTOFF_TICKS);
+        deferAcknowledged(match.callbacks(), now);
     }
 
     private void advanceTimerClock(long now) {
@@ -237,10 +166,10 @@ public final class NetworkTimeline {
     public synchronized void reset() {
         acknowledgments.reset();
         serverTick = 0;
-        clientTick = 0;
         lastServerTickNanos = 0;
         nextProbeTick = 0;
-        lastInputServerTick = -1;
+        nextTransportSampleTick = 0;
+        timeout = new AcknowledgmentTimeout();
         stackLatencyNanos = 0;
         timerClockNanos = 0;
         timerAheadNanos = 0;
@@ -248,11 +177,5 @@ public final class NetworkTimeline {
         deferred.clear();
         arrivedPackets = 0;
         handledPackets = 0;
-        allowedInputs = 65535;
-        receivedFirstInput = false;
-        currentAcknowledgments.clear();
-        currentType = AcknowledgmentType.GENERIC;
-        acknowledgmentFlushScheduled = false;
     }
-
 }

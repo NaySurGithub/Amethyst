@@ -301,8 +301,7 @@ public abstract class PredictionEngine {
         int hits = world.mobHitCount(state.boundingBox().grow(1.0f, 1.0f, 1.0f));
         if (hits > 0) {
             for (int i = 0; i < hits; i++) {
-                FloatVector v = state.velocity();
-                state.velocity(new FloatVector(v.x() * -0.2f, v.y() * -0.2f, v.z() * -0.2f));
+                state.velocity(state.velocity().multiply(RiptidePhysics.ENTITY_IMPACT_MULTIPLIER));
             }
             state.stopRiptide();
             return;

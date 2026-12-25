@@ -52,7 +52,6 @@ public final class AuthoritativeMotionState {
     private long ticksSinceTeleport = Long.MAX_VALUE;
     private int teleportCompletionTicks;
     private int pendingTeleports;
-    private int pendingCorrections;
     private int jumpDelay;
     private int rawJumpGraceCooldown;
     private int glideBoostTicks;
@@ -90,7 +89,6 @@ public final class AuthoritativeMotionState {
     private boolean mayFly;
     private boolean trustFlightStatus;
     private boolean justDisabledFlight;
-    private boolean correctionCooldown;
     private boolean initialized;
     private boolean riptideActive;
 
@@ -739,27 +737,6 @@ public final class AuthoritativeMotionState {
 
     public boolean justDisabledFlight() {
         return justDisabledFlight;
-    }
-
-    public int pendingCorrections() {
-        return pendingCorrections;
-    }
-
-    public void addPendingCorrection() {
-        pendingCorrections++;
-        correctionCooldown = true;
-    }
-
-    public void removePendingCorrection() {
-        pendingCorrections = Math.max(0, pendingCorrections - 1);
-    }
-
-    public boolean correctionCooldown() {
-        return correctionCooldown;
-    }
-
-    public void correctionCooldown(boolean value) {
-        correctionCooldown = value;
     }
 
     public int jumpBoostLevel() {

@@ -7,7 +7,6 @@ import nay.amethyst.simulation.movement.MovementInputFlag;
 import nay.amethyst.simulation.movement.MovementInputFrame;
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Powder snow support height: leather boots, above the block, not descending; 0.9 after a long fall. */

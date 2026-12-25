@@ -13,8 +13,8 @@ final class AcknowledgmentRegistryTest {
     void expiry_handsBackTheCallbacksItRemoves() {
         AcknowledgmentRegistry registry = new AcknowledgmentRegistry();
         List<String> ran = new ArrayList<>();
-        registry.queue(0, 0, AcknowledgmentType.GENERIC, () -> ran.add("old"));
-        registry.queue(0, 50, AcknowledgmentType.GENERIC, () -> ran.add("recent"));
+        registry.queue(0, AcknowledgmentType.GENERIC, List.of(() -> ran.add("old")));
+        registry.queue(50, AcknowledgmentType.GENERIC, List.of(() -> ran.add("recent")));
 
         registry.expire(60, 60).forEach(Runnable::run);
 
@@ -29,7 +29,7 @@ final class AcknowledgmentRegistryTest {
         long last = 0;
         for (int index = 0; index < 300; index++) {
             int value = index;
-            last = registry.queue(0, 0, AcknowledgmentType.GENERIC, () -> ran.add(value));
+            last = registry.queue(0, AcknowledgmentType.GENERIC, List.of(() -> ran.add(value)));
         }
 
         registry.acknowledge(last).callbacks().forEach(Runnable::run);
@@ -38,5 +38,21 @@ final class AcknowledgmentRegistryTest {
         for (int index = 0; index < 300; index++) {
             assertEquals(index, ran.get(index));
         }
+    }
+
+    @Test
+    void overflowPreservesOriginalDeadlines() {
+        AcknowledgmentRegistry registry = new AcknowledgmentRegistry();
+        List<String> ran = new ArrayList<>();
+        registry.queue(0, AcknowledgmentType.WORLD, List.of(() -> ran.add("old")));
+        for (int i = 0; i < 300; i++) {
+            registry.queue(50, AcknowledgmentType.GENERIC, List.of());
+        }
+        long latest = registry.queue(50, AcknowledgmentType.EFFECT, List.of(() -> ran.add("new")));
+
+        registry.expire(60, 60).forEach(Runnable::run);
+        assertEquals(List.of("old"), ran);
+        registry.acknowledge(latest).callbacks().forEach(Runnable::run);
+        assertEquals(List.of("old", "new"), ran);
     }
 }

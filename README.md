@@ -48,10 +48,11 @@ Drop the jar into `plugins/` and restart. There are no dependencies.
   is simulated each way and the closest legal branch wins. Every branch is a legal move, so a cheat gains nothing.
 
 ### Latency compensation
-- Movement is compared against the world **as the client knew it**. Block changes stay pending until the client
-  acknowledges them; a player's own placements and breaks apply at once, as the client predicts them.
-- Abilities, attributes, effects, armour, knockback and block updates are acknowledgement-gated: the simulation
-  adopts a change only once the client has seen it.
+- The simulation tracks what the client has seen. Local block placements and breaks apply immediately.
+  Bedrock latency replies release pending changes to blocks, entities, abilities, effects and knockback in order.
+- Amethyst estimates a timeout of 3 to 8 seconds from round-trip times and their variation. On NetherNet,
+  SCTP statistics also account for pending retransmissions. Other connections use the server's ping estimate.
+  If a reply never arrives, pending updates expire in order without counting as a latency sample.
 - Combat rewinds targets to their interpolated client-side positions before measuring reach and hitboxes.
 
 ### Container concealment
@@ -78,10 +79,8 @@ Drop the jar into `plugins/` and restart. There are no dependencies.
 | `Reach-A` | Attacks beyond reach, measured against the rewound hitbox. |
 | `Hitbox-A` | Attacks whose sight ray never touches the target. |
 | `Hitbox-B` | A reported hit point outside the target hitbox, or a reported origin off the attacker's path. Gathers data until a tolerance is set. |
-| `KillAura-A` | Invalid attack targets or sequences. |
-| `Autoclicker-A` | Clicks per second above the configured ceiling. |
-| `AutoTotem-A` | Totem swapped into the offhand within milliseconds of the last one popping. |
-| `Backtrack-A` | Withheld entity positions replayed later. |
+| `Autoclicker-A` | Attack or use rates above the configured limit for three consecutive 20-tick windows. Swing animations are excluded. |
+| `AutoTotem-A` | Two verified totem refill requests within 30 seconds, each within 200 ms of a separate activation. |
 | `Backtrack-B` | Hits that keep landing where the target was, not where the client confirmed it. |
 
 **World and inventory**
@@ -89,24 +88,26 @@ Drop the jar into `plugins/` and restart. There are no dependencies.
 | --- | --- |
 | `BreakReach-A` / `PlaceReach-A` | Blocks broken or placed beyond reach. |
 | `FastBreak-A` | Blocks destroyed before their server-calculated break time. |
-| `Scaffold-A` | Placements with an impossible click vector. |
-| `FastUse-A` | Consumables finished faster than any food or potion allows. |
-| `BadSlot-A` | Potions or pearls used from outside the hotbar. |
-| `InvMove-A` | Moving while interacting with an inventory. |
-| `ChestStealer-A` | Items taken faster or more regularly than a human can click. |
+| `Scaffold-A` | Rejects non-finite placement coordinates and horizontal click values outside the Bedrock bound. Three face mismatches on full cubes within two seconds also trigger a flag. |
+| `FastUse-A` | Two confirmed consumptions within 15 seconds that finished early on both clocks for the held item. |
+| `InvMove-A` | Directional input across distinct transfers in an open inventory or storage screen. |
+| `ChestStealer-A` | Nine verified withdrawals from distinct storage slots in under a second, spread across at least half a second and ten input intervals. |
 
 **Protocol and client**
 | Check | Detects |
 | --- | --- |
-| `BadPacket-A…P` | Malformed or impossible packet fields, including placing a block without looking at it. |
-| `BedrockTool-A` | A client identity matching a known tool. |
+| `BadPacket-A…P` | Malformed packet fields, including self-attacks (E), invalid hotbar slots (I) and movement for an uncontrolled vehicle (N). |
+
+Interaction flags add one violation level, fire `PlayerViolationEvent` and notify staff when alerts are enabled.
+Timing and face discrepancies alone leave the action intact. Invalid placement coordinates still cancel the packet.
+Use `/amethyst data [player]` to compare sample counts with flags and current violation levels.
 
 ## 🛡️ What happens on a flag
 
 - Invalid packets are **cancelled**.
 - Repeated movement violations cause a **setback** to the last verified ground position. A correction stays
-  active until the client acknowledges it.
-- A sustained `Timer` run, `BedrockTool-A` and two `BadPacket` variants **kick**. Nothing else does.
+  active until the client acknowledges it or the probe expires.
+- A sustained `Timer` run, repeated `BadPacket-D` violations or a `BadPacket-E` self-attack can **kick** a player.
 - Amethyst **never bans**. Punishment is left to you, through the developer API.
 
 ## 🫥 Container concealment
@@ -147,8 +148,8 @@ creative and spectator players are exempt.
 | `combat.maximum-attack-angle` | `85.0` | Largest accepted angle toward the target. |
 | `combat.close-range-fallback` | `1.75` | Distance under which no raycast is required. |
 | `combat.close-range-angle` | `60.0` | Angle allowed by that fallback. |
-| `combat.cps-limit` | `24` | Clicks per second from keyboard, mouse or controller. |
-| `combat.touch-cps-limit` | `24` | Clicks per second from touch input. |
+| `combat.cps-limit` | `24` | Flag threshold for attacks or uses per second with mouse or controller. |
+| `combat.touch-cps-limit` | `24` | Flag threshold for touch input. |
 | `hitbox.click-tolerance` | `0` | Blocks a reported hit point may lie outside the target hitbox. `0` only gathers data. |
 | `hitbox.origin-tolerance` | `0` | Blocks a reported origin may lie from the attacker's path. `0` only gathers data. |
 | `hitbox.log-samples` | `false` | Prints both figures for every attack to the console. |
@@ -160,7 +161,7 @@ creative and spectator players are exempt.
 | `blocks.break-leniency-ms` | `75` | Network leniency on mining time. |
 | `inventory-move.input-threshold` | `0.075` | Directional input ignored as controller drift. |
 | `inventory-move.request-window-ms` | `750` | Window between an item action and movement. |
-| `inventory-move.buffer-threshold` | `2` | Suspicious inventory actions in a row. |
+| `inventory-move.buffer-threshold` | `2` | Consecutive transfers with movement required for a flag, minimum 2. |
 | `conceal-containers.enabled` | `false` | Container concealment. |
 | `conceal-containers.radius` | `48` | Range considered, in blocks. |
 | `conceal-containers.disabled-containers` | `[minecraft:beacon]` | Containers never concealed. |
@@ -177,7 +178,7 @@ If you need to tune anything, start with `prediction.tolerance` and `prediction.
 | `/amethyst status` | Tracked players and alert state. |
 | `/amethyst reload` | Reloads `config.yml`. |
 | `/amethyst alerts` | Toggles alerts until the next reload. |
-| `/amethyst data [player]` | Shows what `Hitbox-B` and `Backtrack-B` gathered on a player since they joined. |
+| `/amethyst data [player]` | Shows interaction samples, flags, current violation levels and combat statistics. |
 
 | Permission | Default | Description |
 | --- | --- | --- |
