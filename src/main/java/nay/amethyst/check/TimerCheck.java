@@ -13,7 +13,7 @@ public final class TimerCheck {
     public Decision inspect(long aheadNanos, boolean exempt, int warmupTicks,
                             long toleranceMillis, int violationSamples) {
         if (exempt) {
-            warmup = 0;
+            reset();
             return Decision.RESET_CLOCK;
         }
         if (warmup < warmupTicks) {

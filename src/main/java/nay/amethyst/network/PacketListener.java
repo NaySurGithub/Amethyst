@@ -123,7 +123,7 @@ public final class PacketListener implements Listener {
         var decision = data.timer().inspect(ahead, exempt, settings.timerWarmupPackets(),
                 settings.timerToleranceMs(), settings.timerViolationSamples());
         if (decision == TimerCheck.Decision.CONTINUE) return;
-        data.network.resetTimerClock(now);
+        data.network.resetTimerClock();
         if (decision != TimerCheck.Decision.FLAG) return;
 
         double vl = data.violations().add(CheckType.TIMER, 1.0);
@@ -279,15 +279,7 @@ public final class PacketListener implements Listener {
         }
         var early = data.fastPlace().inspect(event, data.inputSequence, System.nanoTime(),
                 data.predictedSneaking && player.isSneaking());
-        if (early == null) return;
-        if (early.flag()) {
-            fail(event, player, data, CheckType.FAST_PLACE_A, 1, early.detail(), true, false);
-        } else {
-            event.setCancelled();
-            if (plugin.settings().devLogs()) {
-                plugin.getLogger().info("FastPlace-A cancelled " + player.getName() + " " + early.detail());
-            }
-        }
+        if (early != null) fail(event, player, data, CheckType.FAST_PLACE_A, 1, early.detail(), true, false);
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)

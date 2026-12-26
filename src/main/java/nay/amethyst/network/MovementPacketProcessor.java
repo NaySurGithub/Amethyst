@@ -240,6 +240,7 @@ public final class MovementPacketProcessor {
         data.fastPlace().movement(observedMovement.length());
         data.lastTick = tick;
         data.lastPosition = clientPosition;
+        data.lastInteractRotation = packet.getInteractRotation();
         Vector3f accepted = packet.getPosition();
         if (!MovementCheckSupport.collides(player, accepted)
                 && (data.predictedOnGround || MovementCheckSupport.serverGround(player, accepted))) {
@@ -460,7 +461,12 @@ public final class MovementPacketProcessor {
                 "offset=" + NetworkCheckSupport.format(result.offset())
                         + " client=" + result.clientPosition()
                         + " predicted=" + result.authoritativePosition()
-                        + " tick=" + result.tick());
+                        + " previous=" + data.motion().client().lastPosition()
+                        + " vy=" + result.authoritativeVelocity().y()
+                        + " client-vy=" + data.motion().client().velocity().y()
+                        + " jump=" + data.motion().jumping() + "/" + data.motion().pressingJump()
+                        + " ground=" + result.onGround() + " support=" + result.supportingBlock()
+                        + " below=" + result.blockBelow() + " tick=" + result.tick());
     }
 
     private boolean inspectAirStall(PacketReceiveEvent event, Player player, PlayerData data,
@@ -787,6 +793,7 @@ public final class MovementPacketProcessor {
         data.predictedVelocity = result.velocity();
         data.predictedOnGround = vehicle.isOnGround();
         data.lastPosition = position;
+        data.lastInteractRotation = packet.getInteractRotation();
         data.lastTick = tick;
         data.noFall().reset();
         if (!data.inGrace()) {

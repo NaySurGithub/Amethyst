@@ -30,7 +30,7 @@ public enum CheckType {
     HITBOX_B("Hitbox-B", "The hit point or the origin an attack reports does not match what was confirmed.", true),
     BREAK_REACH("BreakReach-A", "A block was broken beyond the allowed reach."),
     PLACE_REACH_A("PlaceReach-A", "A block was placed beyond the allowed reach."),
-    FAST_PLACE_A("FastPlace-A", "Block placement before the repeat delay elapsed."),
+    FAST_PLACE_A("FastPlace-A", "Held block placement before the repeat delay elapsed."),
     FAST_BREAK_A("FastBreak-A", "A block was destroyed before its calculated break time."),
     SCAFFOLD_A("Scaffold-A", "Invalid placement coordinates or repeated misses of a full block face."),
     PHASE_A("Phase-A", "The player was inside a full solid block.", true),

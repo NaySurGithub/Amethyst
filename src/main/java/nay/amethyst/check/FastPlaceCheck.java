@@ -85,12 +85,12 @@ public final class FastPlaceCheck {
         long inputTime = input * TICK;
         long wallAnchor = now;
         long inputAnchor = inputTime;
-        if (confirmed != null) {
+        // A fresh press starts a new placement sequence. Only held repeats consult
+        // the client's build timer, including its fractional tick and catch-up time.
+        if (held && confirmed != null) {
             long delay = repeatMillis(blocksPerSecond, sneaking) * MILLIS;
-            // Only a continued hold can use Bedrock's catch-up time. Separate button
-            // presses share the server cooldown, measured from the last actual placement.
-            long wallDue = (held ? confirmed.wallAnchor() : confirmed.time()) + delay;
-            long inputDue = (held ? confirmed.inputAnchor() : confirmed.input() * TICK) + delay;
+            long wallDue = confirmed.wallAnchor() + delay;
+            long inputDue = confirmed.inputAnchor() + delay;
             // A standalone transaction falls somewhere within its input tick. Keep the
             // fractional remainder across repeats so a 180 ms cadence stays 180 ms.
             if (now < wallDue && inputTime + TICK <= inputDue) {
@@ -98,7 +98,7 @@ public final class FastPlaceCheck {
                 return new EarlyPlacement(trigger, delay / MILLIS, (now - confirmed.time()) / MILLIS,
                         input - confirmed.input(), id);
             }
-            if (held && blocksPerSecond > 0) {
+            if (blocksPerSecond > 0) {
                 wallAnchor = Math.max(wallDue, now - MAX_CATCH_UP);
                 inputAnchor = Math.max(inputDue, inputTime - MAX_CATCH_UP);
             }
@@ -114,11 +114,6 @@ public final class FastPlaceCheck {
     }
 
     public record EarlyPlacement(ItemUseTriggerType trigger, long delayMs, long elapsedMs, long inputs, String id) {
-        public boolean flag() {
-            // An ordinary manual click and a synthesized button press look alike on the wire.
-            return trigger == ItemUseTriggerType.SIMULATION_TICK;
-        }
-
         public String detail() {
             return "trigger=" + trigger + " delay=" + delayMs + "ms elapsed=" + elapsedMs
                     + "ms inputs=" + inputs + " block=" + id;

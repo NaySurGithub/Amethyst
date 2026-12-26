@@ -40,9 +40,10 @@ public final class AuthoritativeMovementPipeline {
 
         // The support can disappear between two inputs (for example while mining down).
         // Re-evaluate the whole footprint so an adjacent block can still carry the player.
-        if (state.onGround() && state.hasSupportingBlock() && !state.hasTeleport()
+        boolean lostSupport = state.onGround() && state.hasSupportingBlock() && !state.hasTeleport()
                 && world.block(state.supportingBlockX(), state.supportingBlockY(), state.supportingBlockZ()).air()
-                && !restsOnCollider(state.boundingBox(), world)) {
+                && !restsOnCollider(state.boundingBox(), world);
+        if (lostSupport) {
             state.onGround(false);
             state.clearSupportingBlock();
         }
@@ -61,7 +62,7 @@ public final class AuthoritativeMovementPipeline {
         boolean wasGliding = state.gliding();
         impulseDeferred = false;
         MovementSimulator.SimulationResult simulation = simulateBestBranch(world, hadTeleport,
-                hadKnockback);
+                hadKnockback, lostSupport);
         boolean inFluidTransition = simulation.inFluid()
                 || world.fluidState(state.clientBoundingBox()).any();
 
@@ -134,7 +135,8 @@ public final class AuthoritativeMovementPipeline {
      */
     private MovementSimulator.SimulationResult simulateBestBranch(MovementWorldView world,
                                                                   boolean hadTeleport,
-                                                                  boolean hadKnockback) {
+                                                                  boolean hadKnockback,
+                                                                  boolean lostSupport) {
         AuthoritativeMotionState.MotionSnapshot start = state.snapshot();
         FloatBox startBox = state.boundingBox();
         MovementSimulator.SimulationResult result = simulator.simulate(state, world,
@@ -163,16 +165,18 @@ public final class AuthoritativeMovementPipeline {
             }
         }
 
-        // the flag also reports ceilings: it only stands for ground with a collider under the feet
-        boolean clientGround = start.onGround()
-                || state.client().verticalCollision() && restsOnCollider(startBox, world);
-        boolean couldJump = clientGround && start.jumpDelay() == 0;
+        // Placement and mining can change the floor between the jump request and movement.
+        // Try the other ordering only at an actual contact, never on a collision bit alone.
+        boolean requestedJump = start.jumping() || state.pressingJump();
+        boolean contactChanged = !start.onGround() && requestedJump && start.jumpDelay() == 0
+                && (lostSupport || restsOnCollider(startBox, world));
+        boolean couldJump = (start.onGround() || contactChanged) && start.jumpDelay() == 0;
         boolean hasMovementInput = state.impulseForward() * state.impulseForward()
                 + state.impulseSideways() * state.impulseSideways() >= 1.0E-4f;
 
-        boolean jumpAmbiguous = couldJump
-                && state.jumping() != (state.pressingJump() && clientGround);
-        boolean sprintAmbiguous = couldJump && state.jumping()
+        boolean jumpAmbiguous = contactChanged
+                || couldJump && start.jumping() != state.pressingJump();
+        boolean sprintAmbiguous = couldJump && requestedJump
                 || hasMovementInput && state.sprinting() != state.pressingSprint();
         if (!jumpAmbiguous && !sprintAmbiguous) {
             state.restore(best);
@@ -191,10 +195,12 @@ public final class AuthoritativeMovementPipeline {
                 state.deferKnockback();
             }
             if (flipJump) {
-                boolean jumping = !start.jumping();
-                state.jumping(jumping);
-                if (jumping && !start.onGround()) {
+                if (contactChanged) {
                     state.onGround(true);
+                } else {
+                    // Travel reads both the press and the held button. Flipping only the
+                    // press still jumps when held. Defer the ground impulse this tick.
+                    state.jumpDelay(1);
                 }
             }
             if (flipSprint) {
@@ -238,7 +244,10 @@ public final class AuthoritativeMovementPipeline {
     private static boolean restsOnCollider(FloatBox box, MovementWorldView world) {
         FloatBox probe = new FloatBox(box.minX(), box.minY() - GROUND_PROBE, box.minZ(),
                 box.maxX(), box.minY(), box.maxZ());
-        return !world.collisionBoxes(probe).isEmpty();
+        for (FloatBox shape : world.collisionBoxes(probe)) {
+            if (Math.abs(shape.maxY() - box.minY()) <= GROUND_PROBE) return true;
+        }
+        return false;
     }
 
     /** Id of the block the simulation believes is holding the player up. */

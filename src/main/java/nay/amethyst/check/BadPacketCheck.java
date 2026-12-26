@@ -133,7 +133,7 @@ public final class BadPacketCheck {
         }
         if (packet.getItemUseTransaction() != null && packet.getItemUseTransaction().getTransaction() != null) {
             ItemUseInventoryTransaction itemUse = packet.getItemUseTransaction().getTransaction();
-            Result transaction = inspectItemUse(player, data, itemUse, false);
+            Result transaction = inspectItemUse(player, data, itemUse, packet);
             if (transaction != null) return transaction;
             if (packet.getInputData().contains(PlayerAuthInputData.PERFORM_ITEM_INTERACTION)
                     && itemUse.getActionType() != ItemUseActionType.USE
@@ -167,7 +167,7 @@ public final class BadPacketCheck {
                 return result(CheckType.BAD_PACKET_E, "self-attack runtime-id=" + actor.getRuntimeId());
             }
         } else if (packet.getTransaction() instanceof ItemUseInventoryTransaction itemUse) {
-            return inspectItemUse(player, data, itemUse, true);
+            return inspectItemUse(player, data, itemUse, null);
         } else if (packet.getTransaction() instanceof ItemReleaseInventoryTransaction release
                 && !hotbarSlot(release.getSlot())) {
             return result(CheckType.BAD_PACKET_I, "hotbar-slot=" + release.getSlot());
@@ -176,12 +176,12 @@ public final class BadPacketCheck {
     }
 
     private static Result inspectItemUse(Player player, PlayerData data, ItemUseInventoryTransaction transaction,
-                                          boolean validateInventoryFace) {
+                                          PlayerAuthInputPacket input) {
         if (transaction.getActionType() == ItemUseActionType.PLACE) {
             if (ScaffoldCheck.invalidClick(transaction.getClickPosition())) {
                 return result(CheckType.SCAFFOLD_A, "invalid click=" + transaction.getClickPosition());
             }
-            WeirdPlaceCheck.Result weird = WeirdPlaceCheck.inspect(player, data, transaction);
+            WeirdPlaceCheck.Result weird = WeirdPlaceCheck.inspect(player, data, transaction, input);
             if (weird != null) return result(CheckType.BAD_PACKET_M, weird.detail());
         }
         if (!hotbarSlot(transaction.getSlot())) {
@@ -200,7 +200,7 @@ public final class BadPacketCheck {
                 return result(CheckType.BAD_PACKET_I, "client-prediction=" + prediction);
             }
         }
-        if (validateInventoryFace && transaction.getActionType() != ItemUseActionType.USE
+        if (input == null && transaction.getActionType() != ItemUseActionType.USE
                 && !validFace(transaction.getFace())) {
             return result(CheckType.BAD_PACKET_J, "block-face=" + transaction.getFace());
         }

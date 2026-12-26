@@ -115,4 +115,49 @@ final class VerticalTrajectoryTest {
         world.put(0, 70, 0, TestBlockWorld.LADDER);
         assertFalse(pipeline.handle(input(5, 70.9f).build(), world).desynced());
     }
+
+    @Test
+    void newFloorBetweenInputsAllowsAJumpEvenWhenBothJumpFlagsAgree() {
+        var pipeline = pipeline(64, false);
+        pipeline.handle(input(1, 64).build(), world);
+        world.solid(0, 63, 0, TestBlockWorld.STONE);
+        var jump = pipeline.handle(input(2, 64.42f).flag(MovementInputFlag.START_JUMPING)
+                .flag(MovementInputFlag.JUMPING).build(), world);
+        assertEquals(64.42f, jump.authoritativePosition().y(), 1.0E-5);
+        assertEquals(0.3332f, jump.authoritativeVelocity().y(), 1.0E-5);
+        assertFalse(pipeline.handle(input(3, 64.7532f).build(), world).desynced());
+    }
+
+    @Test
+    void jumpingBeforeMiningTheSupportKeepsTheGroundImpulseOnlyOnce() {
+        var pipeline = pipeline(74, true);
+        pipeline.state().supportingBlock(0, 73, 0);
+        var jump = pipeline.handle(input(1, 74.42f).flag(MovementInputFlag.START_JUMPING)
+                .flag(MovementInputFlag.JUMPING).build(), world);
+        assertEquals(0.3332f, jump.authoritativeVelocity().y(), 1.0E-5);
+        assertFalse(pipeline.state().hasSupportingBlock());
+        var next = pipeline.handle(input(2, 74.7532f).flag(MovementInputFlag.START_JUMPING)
+                .flag(MovementInputFlag.VERTICAL_COLLISION).build(), world);
+        assertEquals(0.248136f, next.authoritativeVelocity().y(), 1.0E-5);
+    }
+
+    @Test
+    void aHeldButtonCanWaitUntilTheNextTickToLaunch() {
+        world.floor(63, TestBlockWorld.STONE);
+        var pipeline = pipeline(64, true);
+        var wait = pipeline.handle(input(1, 64).flag(MovementInputFlag.JUMPING).build(), world);
+        assertEquals(64, wait.authoritativePosition().y(), 1.0E-5);
+        assertTrue(wait.onGround());
+        var jump = pipeline.handle(input(2, 64.42f).flag(MovementInputFlag.JUMPING).build(), world);
+        assertEquals(0.3332f, jump.authoritativeVelocity().y(), 1.0E-5);
+    }
+
+    @Test
+    void wallThroughTheFootProbeIsNotAFloor() {
+        world.solid(0, 63, 0, TestBlockWorld.STONE);
+        var pipeline = pipeline(63.9f, false);
+        var jump = pipeline.handle(input(1, 64.32f).flag(MovementInputFlag.JUMPING)
+                .flag(MovementInputFlag.VERTICAL_COLLISION).build(), world);
+        assertTrue(jump.authoritativeVelocity().y() <= 0);
+    }
 }

@@ -16,6 +16,7 @@ import nay.amethyst.simulation.movement.MovementOptions;
 import nay.amethyst.world.ClientEntityTracker;
 import nay.amethyst.world.ClientWorldTracker;
 import nay.amethyst.world.CompensatedHistory;
+import org.cloudburstmc.math.vector.Vector2f;
 import org.cloudburstmc.math.vector.Vector3f;
 import org.powernukkitx.level.Location;
 import org.powernukkitx.math.Vector3;
@@ -80,6 +81,7 @@ public final class PlayerData {
     public long inputSequence;
     private final BlockBreakProgress breaking = new BlockBreakProgress();
     public Vector3f lastPosition;
+    public Vector2f lastInteractRotation;
     public Vector3 authoritativePosition;
     public Vector3 predictedVelocity = Vector3.ZERO;
     public boolean predictedOnGround;
@@ -471,6 +473,7 @@ public final class PlayerData {
     }
 
     public synchronized void resetMovementPipeline() {
+        lastInteractRotation = null;
         clearRiptideCandidates();
         AuthoritativeMotionState previous = motion;
         motion = new AuthoritativeMotionState();

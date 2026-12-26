@@ -17,14 +17,12 @@ public final class NetworkTimeline {
     private long nextProbeTick;
     private long stackLatencyNanos;
     private long acknowledgmentDivider = 1_000_000L;
-    /**
-     * Timer: the client's own clock, advanced 50 ms per input and pulled up to the server send
-     * time of every acknowledged latency probe (the client cannot be behind a probe it answered).
-     * Late, bunched inputs after a lag spike therefore never count as speed; only a clock that
-     * runs ahead of real time does.
-     */
+    /** Count accepted inputs at arrival. Apply probe credit after measuring the current batch. */
     private long timerClockNanos;
     private long timerAheadNanos;
+    private long lastInputNanos;
+    private long timerProbeNanos;
+    private long timerBatchFloor;
     /**
      * Answered probes are read on the network thread, every other packet on the server thread a
      * little later. Each packet is numbered as it arrives, and an answered probe remembers how many
@@ -132,26 +130,34 @@ public final class NetworkTimeline {
 
         stackLatencyNanos = Math.max(0, now - match.sentNanos());
         timeout.sampleResponse(stackLatencyNanos / 1_000_000L);
-        if (timerClockNanos != 0) timerClockNanos = Math.max(timerClockNanos, match.sentNanos());
+        // An ACK can arrive between two inputs. It does not say the previous input
+        // happened after this probe, nor does it contribute a tick of its own.
+        timerProbeNanos = Math.max(timerProbeNanos, match.sentNanos());
         deferAcknowledged(match.callbacks(), now);
     }
 
-    private void advanceTimerClock(long now) {
-        if (timerClockNanos == 0) timerClockNanos = now - TICK_NANOS;
-        timerClockNanos += TICK_NANOS;
+    synchronized void advanceTimerClock(long now) {
+        timerClockNanos = timerClockNanos == 0 ? now : timerClockNanos + TICK_NANOS;
+        timerBatchFloor = Math.max(timerBatchFloor, timerProbeNanos);
+        timerProbeNanos = 0;
+        lastInputNanos = now;
         timerAheadNanos = Math.max(timerAheadNanos, timerClockNanos - now);
     }
 
     /** Furthest the client's clock ran ahead of real time since the last call, in nanoseconds. */
     public synchronized long drainTimerAheadNanos() {
         long ahead = timerAheadNanos;
+        // A probe reply can precede a batch of already simulated movements. Charging
+        // the whole batch from the reply time would count the network pause twice.
+        timerClockNanos = Math.max(timerClockNanos, timerBatchFloor);
+        timerBatchFloor = 0;
         timerAheadNanos = 0;
         return ahead;
     }
 
-    /** Puts the client's clock back on real time (grace, warmup, after a flag). */
-    public synchronized void resetTimerClock(long now) {
-        timerClockNanos = now;
+    /** Discard lead during warmup or after a flag without erasing a gap in input arrivals. */
+    public synchronized void resetTimerClock() {
+        timerClockNanos = Math.min(timerClockNanos, lastInputNanos);
         timerAheadNanos = 0;
     }
 
@@ -173,6 +179,9 @@ public final class NetworkTimeline {
         stackLatencyNanos = 0;
         timerClockNanos = 0;
         timerAheadNanos = 0;
+        timerProbeNanos = 0;
+        timerBatchFloor = 0;
+        lastInputNanos = 0;
         stamps.clear();
         deferred.clear();
         arrivedPackets = 0;

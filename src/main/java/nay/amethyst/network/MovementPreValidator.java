@@ -20,8 +20,6 @@ public final class MovementPreValidator {
         if (!structural.accepted()) {
             return structural;
         }
-        inputCounter.run();
-
         if (previous != null && snapshot.clientTick() <= previous.clientTick()) {
             if (snapshot.position().distanceSquared(previous.position()) > POSITION_EPSILON_SQUARED) {
                 return MovementPreValidationResult.reject(CheckType.BAD_PACKET_B, 2,
@@ -32,6 +30,7 @@ public final class MovementPreValidator {
         }
 
         accept(snapshot);
+        inputCounter.run();
         return MovementPreValidationResult.accept();
     }
 

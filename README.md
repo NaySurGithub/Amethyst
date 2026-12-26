@@ -68,7 +68,7 @@ Drop the jar into `plugins/` and restart. There are no dependencies.
 | `Fly-A` | Hovering while the simulation requires a fall. |
 | `NoFall-A` | Fall damage that does not match the simulated fall. |
 | `Velocity-A` | Knockback not taken, or taken far beyond what was sent. |
-| `Timer` | More client frames than elapsed ticks. |
+| `Timer` | More accepted client frames than elapsed ticks. Acknowledgments bound the clock after the current batch has been measured. |
 | `Vehicle-A` | Boat, minecart or mount movement that does not match its prediction. |
 | `Phase-A` | Travelling through full solid blocks. |
 | `Sprint-A…C` | Sprinting with too little food, while using an item, or while blinded. |
@@ -89,7 +89,7 @@ Drop the jar into `plugins/` and restart. There are no dependencies.
 | --- | --- |
 | `BreakReach-A` / `PlaceReach-A` | Blocks broken or placed beyond reach. |
 | `FastBreak-A` | Cancels premature mining using elapsed time and observed inputs. Corrects dirt hardness to 0.5 and preserves progress on rejected predictions. |
-| `FastPlace-A` | Cancels early placements after a confirmed block. The survival repeat delay is 200 ms at rest, 300 ms while sneaking, or 100–180 ms according to movement speed. The server also enforces this delay on separate presses. Only early held repeats add VL, since fast manual clicks are valid in Bedrock. |
+| `FastPlace-A` | Cancels early held repeats after a confirmed block. The survival repeat delay is 200 ms at rest, 300 ms while sneaking, or 100–180 ms according to movement speed. Independent presses start a new sequence. The repeat timer cannot distinguish synthetic presses from manual clicks. |
 | `Scaffold-A` | Rejects non-finite placement coordinates and horizontal click values outside the Bedrock bound. Three face mismatches on full cubes within two seconds also trigger a flag. |
 | `FastUse-A` | Two confirmed consumptions within 15 seconds that finished early on both clocks for the held item. |
 | `InvMove-A` | Directional input across distinct transfers in an open inventory or storage screen. |
@@ -99,6 +99,8 @@ Drop the jar into `plugins/` and restart. There are no dependencies.
 | Check | Detects |
 | --- | --- |
 | `BadPacket-A…P` | Malformed packet fields, including self-attacks (E), invalid hotbar slots (I) and movement for an uncontrolled vehicle (N). |
+
+BadPacket-M checks the selected slot and compares direct clicks against client views. Held builds can reuse an earlier hit point, and extending the floor can leave the support behind the player. These actions still undergo reach checks.
 
 Interaction flags add one violation level, fire `PlayerViolationEvent` and notify staff when alerts are enabled.
 FastBreak and FastPlace cancel the block event. Invalid placement coordinates cancel the packet.

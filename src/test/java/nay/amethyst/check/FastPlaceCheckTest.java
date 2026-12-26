@@ -49,43 +49,37 @@ class FastPlaceCheckTest {
     }
 
     @Test
-    void separatePressesCannotRestartTheTimerOrEarnViolations() {
-        for (int i = 0; i < 13; i++) {
-            var early = place(PLAYER_INPUT, 1 + i, 50L * i, false);
-            if (i % 4 == 0) {
-                assertNull(early);
-            } else {
-                assertNotNull(early);
-                assertFalse(early.flag());
-                assertEquals(PLAYER_INPUT, early.trigger());
-                assertEquals(200, early.delayMs());
-            }
+    void recordedManualPressesAreNotHeldRepeats() {
+        check.movement(0.2);
+        int millis = 0;
+        int input = 1;
+        assertNull(place(PLAYER_INPUT, input, millis, false));
+        for (int interval : new int[]{45, 49, 48, 49, 53, 50}) {
+            millis += interval;
+            assertNull(place(PLAYER_INPUT, ++input, millis, false));
         }
-        assertEquals(new FastPlaceCheck.Stats(13, 0, 4, 9), check.stats());
+        assertEquals(new FastPlaceCheck.Stats(7, 0, 7, 0), check.stats());
+        assertNotNull(repeat(input + 1, millis + 50));
+        assertNull(repeat(input + 4, millis + 200));
     }
 
     @Test
-    void mixedTriggersShareOneConfirmedPlacementButOnlyEarlyHoldsFlag() {
+    void rejectedOrUnconfirmedPressDoesNotReplaceTheLastConfirmedTimer() {
         assertNull(place(PLAYER_INPUT, 1, 0, false));
-        assertTrue(repeat(2, 50).flag());
-        assertFalse(place(PLAYER_INPUT, 3, 100, false).flag());
+        check.target(TARGET, PLAYER_INPUT);
+        assertNull(check.inspect(TARGET, TARGET.add(2, 1, 0), STONE, 4, 150_000_000L, false));
+        check.confirm("minecraft:air");
         assertNull(repeat(5, 200));
-        assertFalse(place(PLAYER_INPUT, 6, 250, false).flag());
-        assertNull(place(PLAYER_INPUT, 9, 400, false));
-        assertEquals(new FastPlaceCheck.Stats(4, 2, 3, 3), check.stats());
     }
 
     @Test
-    void separateClicksRespectLagAndDoNotSpendHeldCatchUpCredit() {
+    void aNewPressRestartsTheTimerAfterHeldCatchUp() {
         check.movement(0.2);
         assertNull(place(PLAYER_INPUT, 1, 0, false));
         assertNull(repeat(21, 1000));
-        assertNotNull(place(PLAYER_INPUT, 22, 1050, false));
-        assertNull(place(PLAYER_INPUT, 25, 1050, false));
-        assertNull(place(PLAYER_INPUT, 26, 1250, false));
-        check.reset();
-        assertNull(place(PLAYER_INPUT, 27, 1300, false));
-        assertEquals(1, check.stats().denied());
+        assertNull(place(PLAYER_INPUT, 22, 1050, false));
+        assertNotNull(repeat(23, 1100));
+        assertNull(repeat(26, 1250));
     }
 
     @Test
