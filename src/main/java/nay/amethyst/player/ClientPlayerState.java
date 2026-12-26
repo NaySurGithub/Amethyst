@@ -40,8 +40,10 @@ public final class ClientPlayerState {
         }
     }
 
-    public synchronized GameType gameType() {
-        return gameType;
+    /** Stop predicting as soon as the server switches, resume once the client caught up. */
+    public synchronized boolean supportsMovementPrediction(boolean serverSurvivalOrAdventure) {
+        return serverSurvivalOrAdventure
+                && (gameType == GameType.SURVIVAL || gameType == GameType.ADVENTURE);
     }
 
     public synchronized void gameType(GameType gameType) {

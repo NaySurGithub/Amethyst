@@ -4,7 +4,12 @@ public final class AuthoritativeMovementPipeline {
     private static final float DESYNC_OFFSET = 8.0f;
     private static final float GROUND_PROBE = 1.0E-3f;
 
+    // A tick of uncertainty in the timing of gravity is harmless. Larger upward
+    // discrepancies in unobstructed flight cannot come from rounding the position.
+    private static final float VERTICAL_TOLERANCE = 2.0f * MovementConstants.NORMAL_GRAVITY;
+
     private boolean impulseDeferred;
+    private long lastSimulatedTick = Long.MIN_VALUE;
 
     private final AuthoritativeMotionState state;
     private final MovementOptions options;
@@ -19,12 +24,33 @@ public final class AuthoritativeMovementPipeline {
 
     public synchronized MovementPipelineResult handle(MovementInputFrame input,
                                                       MovementWorldView world) {
+        return handle(input, world, false);
+    }
+
+    public synchronized MovementPipelineResult handle(MovementInputFrame input,
+                                                      MovementWorldView world,
+                                                      boolean pendingServerMotion) {
+        boolean consecutive = lastSimulatedTick != Long.MIN_VALUE && input.tick() == lastSimulatedTick + 1;
+        lastSimulatedTick = input.tick();
         FloatVector clientFeet = input.position().add(0.0f,
                 -MovementConstants.PLAYER_HEIGHT_OFFSET, 0.0f);
         if (!state.initialized()) {
             state.initialize(clientFeet, state.onGround());
         }
 
+        // The support can disappear between two inputs (for example while mining down).
+        // Re-evaluate the whole footprint so an adjacent block can still carry the player.
+        if (state.onGround() && state.hasSupportingBlock() && !state.hasTeleport()
+                && world.block(state.supportingBlockX(), state.supportingBlockY(), state.supportingBlockZ()).air()
+                && !restsOnCollider(state.boundingBox(), world)) {
+            state.onGround(false);
+            state.clearSupportingBlock();
+        }
+        boolean freeFall = consecutive && !pendingServerMotion && !state.onGround()
+                && !state.inWater() && !state.nearFluid() && !state.gliding()
+                && !state.riptideActive() && !state.flying() && !state.noClip()
+                && state.ticksSinceKnockback() > 4 && state.ticksSinceTeleport() > 3;
+        FloatBox startBox = state.boundingBox();
         boolean hadTeleport = state.hasTeleport();
         boolean hadKnockback = state.hasKnockback();
         boolean rawJumpGrace = state.claimRawJumpGrace(
@@ -52,20 +78,28 @@ public final class AuthoritativeMovementPipeline {
                 && !rawJumpGrace
                 && !hadKnockback;
 
-        // too far to be this tick's movement: the client is not followed, it is sent back
-        boolean desynced = simulation.reliable() && !hadTeleport
+        // Keep the simulated vertical trajectory between contacts. Accepting a higher
+        // origin here would turn every unsupported rise into next tick's starting point.
+        boolean constrainHeight = freeFall && simulation.reliable() && !inFluidTransition
+                && !wasGliding && !state.nearFluid() && !state.onGround() && !state.collideY()
+                && state.affectedByGravity() && state.levitationLevel() == 0
+                && !state.riptideActive() && !state.stuckInCollider()
+                && positionDifference.y() < -GROUND_PROBE
+                && clearOfSupport(startBox, world) && clearOfSupport(state.clientBoundingBox(), world);
+        boolean desynced = simulation.reliable() && !hadTeleport && !state.immobile()
                 && state.pendingTeleports() == 0
-                && !state.immobile() && positionDifference.length() > DESYNC_OFFSET;
+                && (positionDifference.length() > DESYNC_OFFSET
+                    || constrainHeight && -positionDifference.y() > VERTICAL_TOLERANCE);
         boolean anchored = simulation.reliable() && !hadTeleport && !hadKnockback
                 && state.pendingTeleports() == 0
                 && !state.immobile() && !desynced;
         if (anchored) {
-            state.position(state.client().position());
+            FloatVector client = state.client().position();
+            state.position(constrainHeight ? new FloatVector(client.x(), predictedPosition.y(), client.z()) : client);
         }
 
-        if (hadTeleport || hadKnockback || impulseDeferred) {
-            state.velocity(state.client().velocity());
-        } else if (wasGliding && anchored) {
+        // Teleports and impulses already supply their own velocity through the simulation.
+        if (wasGliding && anchored) {
             // a glide follows the client's direction, never a speed the simulation did not reach
             state.velocity(capped(state.client().velocity(), state.velocity().length()));
         }
@@ -184,6 +218,21 @@ public final class AuthoritativeMovementPipeline {
     private static FloatVector capped(FloatVector velocity, float maximum) {
         float length = velocity.length();
         return length > maximum && length > 0.0f ? velocity.multiply(maximum / length) : velocity;
+    }
+
+    private static boolean clearOfSupport(FloatBox box, MovementWorldView world) {
+        FloatBox feet = new FloatBox(box.minX(), box.minY() - MovementConstants.STEP_HEIGHT, box.minZ(),
+                box.maxX(), box.minY() + GROUND_PROBE, box.maxZ());
+        if (!world.contains(feet) || !world.collisionBoxes(feet).isEmpty()
+                || world.hasMovingBlock(box) || world.hasSolidEntityNearby(box)) return false;
+        int x = (int) Math.floor((box.minX() + box.maxX()) * 0.5f);
+        int z = (int) Math.floor((box.minZ() + box.maxZ()) * 0.5f);
+        for (int y = (int) Math.floor(feet.minY()); y <= Math.floor(box.maxY()); y++) {
+            MovementBlockView block = world.block(x, y, z);
+            if (block.climbable() || block.liquid() || block.named("scaffolding")
+                    || block.named("powder_snow") || block.named("web")) return false;
+        }
+        return true;
     }
 
     private static boolean restsOnCollider(FloatBox box, MovementWorldView world) {

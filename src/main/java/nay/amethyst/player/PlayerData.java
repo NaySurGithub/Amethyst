@@ -3,6 +3,7 @@ package nay.amethyst.player;
 import nay.amethyst.check.AutoTotemCheck;
 import nay.amethyst.check.BacktrackStats;
 import nay.amethyst.check.ChestStealerCheck;
+import nay.amethyst.check.FastPlaceCheck;
 import nay.amethyst.check.FastUseCheck;
 import nay.amethyst.check.HitboxStats;
 import nay.amethyst.check.InventoryMoveCheck;
@@ -67,7 +68,7 @@ public final class PlayerData {
     public volatile long combatTargetNanos;
     public long lastGlideStartTick = Long.MIN_VALUE;
     public long riptideUseStartTick = Long.MIN_VALUE;
-    /** Last ground position the simulation agreed with, and the target of a setback. */
+    /** Last verified packet position, including the player height offset. */
     public Vector3 lastVerifiedPosition;
     public boolean lastVerifiedOnGround;
     public Vector3 lastVerifiedVehiclePosition;
@@ -102,6 +103,7 @@ public final class PlayerData {
     private final NoFallCheck noFall = new NoFallCheck();
     private final ViolationTracker violations = new ViolationTracker();
     private final InteractionTracker interactions = new InteractionTracker(violations);
+    private final FastPlaceCheck fastPlace = new FastPlaceCheck();
     private final FastUseCheck fastUse = new FastUseCheck();
     private final InventoryMoveCheck inventoryMove = new InventoryMoveCheck();
     private final AutoTotemCheck autoTotem = new AutoTotemCheck();
@@ -155,6 +157,10 @@ public final class PlayerData {
 
     public InteractionTracker interactions() {
         return interactions;
+    }
+
+    public FastPlaceCheck fastPlace() {
+        return fastPlace;
     }
 
     public FastUseCheck fastUse() {
@@ -418,6 +424,7 @@ public final class PlayerData {
         vehicleClaimBuffer = 0;
         lastGlideStartTick = Long.MIN_VALUE;
         interactions.resetPending();
+        fastPlace.reset();
         fastUse.reset();
         clicks.reset();
         riptideUseStartTick = Long.MIN_VALUE;
@@ -447,6 +454,20 @@ public final class PlayerData {
         history.clear();
         clientWorld.clear();
         clearVelocities();
+    }
+
+    /** A setback must never cross a stretch of creative or spectator travel. */
+    public void changePredictionMode(boolean supported, Location serverPosition, boolean onGround) {
+        motion.supportedGameMode(supported);
+        motion.onGround(onGround);
+        predictedOnGround = onGround;
+        finishSimulationCorrectionEpisode();
+        simulationOffsetBuffer = 0.0;
+        airStallBuffer = 0;
+        noFall.reset();
+        lastVerifiedPosition = null;
+        lastVerifiedOnGround = false;
+        safeLocation = serverPosition;
     }
 
     public synchronized void resetMovementPipeline() {

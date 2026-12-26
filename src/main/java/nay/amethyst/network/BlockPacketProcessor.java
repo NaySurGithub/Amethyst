@@ -36,7 +36,7 @@ public final class BlockPacketProcessor {
 
     /** Applies a successful server-side placement to the client world model. */
     public void handlePlace(BlockPlaceEvent event) {
-        applyLocalBlock(event.getPlayer(), event.getBlock());
+        recordLocalEdit(event.getPlayer(), event.getBlock());
     }
 
     /** Validates reach for a successful block placement. */
@@ -67,12 +67,10 @@ public final class BlockPacketProcessor {
 
     /** Applies a successful server-side break to the client world model. */
     public void handleBreak(BlockBreakEvent event) {
-        Block broken = event.getBlock();
-        applyLocalBlock(event.getPlayer(), Block.get(BlockID.AIR, broken.getLevel(),
-                broken.getFloorX(), broken.getFloorY(), broken.getFloorZ()));
+        recordLocalEdit(event.getPlayer(), event.getBlock());
     }
 
-    private void applyLocalBlock(Player player, Block block) {
+    private void recordLocalEdit(Player player, Block block) {
         if (player == null || block == null) {
             return;
         }
@@ -80,8 +78,18 @@ public final class BlockPacketProcessor {
         if (data == null || !data.joined) {
             return;
         }
-        data.clientWorld.applyLocal(block.getFloorX(), block.getFloorY(), block.getFloorZ(), 0,
-                BlockFrame.capture(block));
+        data.breaking().discardAt(Vector3i.from(block.getFloorX(), block.getFloorY(), block.getFloorZ()));
+        data.clientWorld.recordLocalEdit(block.getFloorX(), block.getFloorY(), block.getFloorZ());
+    }
+
+    /** By the next input the event has completed, including any failed placement or replacement. */
+    public void refreshLocalEdits(Player player, PlayerData data) {
+        for (var pos : data.clientWorld.drainLocalEdits()) {
+            for (int layer = 0; layer <= 1; layer++) {
+                Block actual = player.getLevel().getBlock(pos.x(), pos.y(), pos.z(), layer);
+                data.clientWorld.applyLocal(pos.x(), pos.y(), pos.z(), layer, BlockFrame.capture(actual));
+            }
+        }
     }
 
     /** Validates block actions embedded in an authoritative movement packet. */
@@ -103,7 +111,13 @@ public final class BlockPacketProcessor {
         for (PlayerBlockActionData action : actions) {
             PlayerActionType type = action.getPlayerActionType();
             if (!isBreakAction(type)) continue;
-            Vector3i blockPosition = action.getBlockPosition();
+            if (type == PlayerActionType.ABORT_DESTROY_BLOCK) {
+                data.breaking().abort();
+                continue;
+            }
+            // STOP is not an abort in the authoritative input stream.
+            if (type == PlayerActionType.STOP_DESTROY_BLOCK) continue;
+            var blockPosition = action.getBlockPosition();
             if (blockPosition == null) continue;
             double reach = Math.sqrt(MovementCheckSupport.squared(
                     position.getX(), position.getY(), position.getZ(),
@@ -111,76 +125,51 @@ public final class BlockPacketProcessor {
                     blockPosition.getZ() + 0.5));
             double maximumReach = Math.min(7.0,
                     Math.max(1.0, plugin.settings().blocksMaxReach()));
-            boolean scaffolding = BlockID.SCAFFOLDING.equals(player.getLevel().getBlock(
-                    blockPosition.getX(), blockPosition.getY(), blockPosition.getZ()).getId());
+            Block block = player.getLevel().getBlock(blockPosition.getX(), blockPosition.getY(), blockPosition.getZ());
+            boolean scaffolding = BlockID.SCAFFOLDING.equals(block.getId());
             if (reach > maximumReach && !correcting && !scaffolding && !data.breakReachExempt(now)) {
                 violations.fail(event, player, data, CheckType.BREAK_REACH, 1,
                         "distance=" + NetworkCheckSupport.format(reach), true, false);
                 return;
             }
 
-            if (type == PlayerActionType.ABORT_DESTROY_BLOCK
-                    || type == PlayerActionType.STOP_DESTROY_BLOCK) {
+            if (player.isCreative() || player.isSpectator()
+                    || plugin.settings().disabledCheck(CheckType.FAST_BREAK_A.id())) continue;
+            if (block.isAir() || block.getCustomDefinition() != null) {
                 data.breaking().abort();
                 continue;
             }
-            if (type == PlayerActionType.START_DESTROY_BLOCK
-                    || type == PlayerActionType.CRACK_BLOCK
-                    || type == PlayerActionType.CONTINUE_DESTROY_BLOCK) {
-                if (!data.breaking().targets(blockPosition)) {
-                    Block block = clientBreakBlock(player, data, blockPosition);
-                    data.breaking().start(blockPosition, block.getId(), now,
-                            requiredBreakNanos(player, block, groundedForBreak));
-                }
-                data.breaking().advance(packet.getClientTick());
-                continue;
-            }
+            long duration = requiredBreakNanos(player, block, groundedForBreak);
             if (type == PlayerActionType.PREDICT_DESTROY_BLOCK) {
-                inspectPredictedBreak(event, player, data, packet.getClientTick(),
-                        blockPosition, groundedForBreak, now);
-                if (event.isCancelled()) return;
+                data.breaking().predict(blockPosition, block.getId(), now, data.inputSequence, duration);
+            } else if (type == PlayerActionType.START_DESTROY_BLOCK) {
+                data.breaking().start(blockPosition, block.getId(), now, data.inputSequence, duration);
+            } else {
+                data.breaking().advance(blockPosition, block.getId(), now, data.inputSequence, duration);
             }
         }
     }
 
-    private void inspectPredictedBreak(PacketReceiveEvent event, Player player, PlayerData data,
-                                       long clientTick, Vector3i position, boolean grounded, long now) {
-        Block block = clientBreakBlock(player, data, position);
-        var breaking = data.breaking();
-        long required = Math.max(breaking.requiredNanos(),
-                requiredBreakNanos(player, block, grounded));
-        long leniencyMillis = fastBreakLeniencyMillis(data, clientTick);
-        long leniency = leniencyMillis * 1_000_000L;
-        breaking.advance(clientTick);
-        boolean validState = breaking.matches(position, block.getId());
-        if (!validState) {
+    /** Reject only the break. PNX resends the block and still processes this input's movement. */
+    public void inspectBreak(BlockBreakEvent event) {
+        Player player = event.getPlayer();
+        if (player == null || player.isCreative() || player.isSpectator() || event.getInstaBreak()
+                || plugin.settings().disabledCheck(CheckType.FAST_BREAK_A.id())) return;
+        PlayerData data = players.get(player.getUniqueId());
+        if (data == null || !data.joined || data.bypass) return;
+        Block block = event.getBlock();
+        var position = Vector3i.from(block.getFloorX(), block.getFloorY(), block.getFloorZ());
+        var completion = data.breaking().consume(position, block.getId());
+        if (completion == null || !completion.tooEarly(plugin.settings().blocksBreakLeniencyMs())) return;
+        if (!data.breaking().reject(completion) || data.inGrace() || data.hasMovementCorrection()) {
             event.setCancelled();
-            breaking.abort();
             return;
         }
-        if (breaking.progress() < 1.0 && breaking.elapsedNanos(now) + leniency < required) {
-            if (data.network.stackLatencyMillis() <= 0) {
-                breaking.abort();
-                return;
-            }
-            event.setCancelled();
-            if (breaking.registerEarlyBreak(now)) {
-                violations.fail(event, player, data, CheckType.FAST_BREAK_A, 1,
-                        "elapsed=" + Math.max(0, breaking.elapsedNanos(now) / 1_000_000L)
-                                + "ms required=" + required / 1_000_000L
-                                + "ms leniency=" + leniencyMillis
-                                + "ms progress=" + NetworkCheckSupport.format(breaking.progress())
-                                + " rtt=" + data.network.stackLatencyMillis()
-                                + "ms block=" + block.getId(), true, false);
-            }
-            breaking.abort();
-            return;
-        }
-        Block air = Block.get(BlockID.AIR, player.getLevel(),
-                position.getX(), position.getY(), position.getZ());
-        data.clientWorld.applyLocal(position.getX(), position.getY(), position.getZ(), 0,
-                BlockFrame.capture(air));
-        breaking.clear();
+        violations.fail(event, player, data, CheckType.FAST_BREAK_A, 1,
+                "elapsed=" + completion.elapsed() / 1_000_000L + "ms required="
+                        + completion.required() / 1_000_000L + "ms block=" + block.getId()
+                        + " pos=" + position + " inputs=" + completion.inputs()
+                        + " tool=" + event.getItem().getId(), true, false);
     }
 
     private static boolean isBreakAction(PlayerActionType type) {
@@ -192,20 +181,18 @@ public final class BlockPacketProcessor {
                 || type == PlayerActionType.STOP_DESTROY_BLOCK;
     }
 
-    private static Block clientBreakBlock(Player player, PlayerData data, Vector3i position) {
-        Block server = player.getLevel().getBlock(position.getX(), position.getY(), position.getZ());
-        BlockFrame client = data.clientWorld.resolve(position.getX(), position.getY(), position.getZ(), 0,
-                BlockFrame.capture(server));
-        if (client == null || client.id().equals(server.getId())) return server;
-        return Block.get(client.id(), player.getLevel(), position.getX(), position.getY(), position.getZ());
-    }
-
     private static long requiredBreakNanos(Player player, Block block, boolean grounded) {
-        if (player.isCreative()) return 0;
         var held = player.getInventory().getItemInMainHand();
         double seconds = grounded
                 ? block.calculateBreakTimeNotInAir(held, player)
                 : block.calculateBreakTime(held, player);
+        return breakNanos(block.getId(), block.getHardness(), seconds);
+    }
+
+    static long breakNanos(String id, double hardness, double seconds) {
+        // PNX 3.0.8 uses 0.6 for dirt. Bedrock's block properties give 0.5.
+        // Rescale only the base hardness, keeping PNX's tool and environment modifiers.
+        if (BlockID.DIRT.equals(id) && hardness > 0) seconds *= 0.5 / hardness;
         if (!Double.isFinite(seconds) || seconds < 0) return Long.MAX_VALUE;
         return (long) Math.min(Long.MAX_VALUE, Math.ceil(seconds * 1_000_000_000.0));
     }
@@ -215,14 +202,5 @@ public final class BlockPacketProcessor {
         return data.lastPosition != null
                 && Math.abs(position.getY() - data.lastPosition.getY()) <= 0.08
                 && MovementCheckSupport.serverGround(player, position);
-    }
-
-    private long fastBreakLeniencyMillis(PlayerData data, long clientTick) {
-        long configured = Math.max(0, plugin.settings().blocksBreakLeniencyMs());
-        long roundTrip = Math.max(0, data.network.stackLatencyMillis());
-        long oneWay = Math.min(500, (roundTrip + 1) / 2);
-        // one input is one tick: a client tick that jumps ahead buys no extra time
-        long tickCatchup = data.lastTick >= 0 && clientTick > data.lastTick ? 50 : 0;
-        return Math.min(750, configured + oneWay + tickCatchup);
     }
 }

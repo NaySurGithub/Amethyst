@@ -118,6 +118,48 @@ final class ClientClaimTest {
     }
 
     @Test
+    void firstAuthorizedTakeoffDoesNotUseSurvivalGravity() {
+        var pipeline = pipeline(66.2f, false);
+        pipeline.state().abilities(true, false, false);
+        assertFalse(pipeline.state().flying());
+        var result = pipeline.handle(input(1989, 0.5f, 66.59452f, new FloatVector(0, 0.394f, 0))
+                .flag(MovementInputFlag.START_FLYING).build(), new TestBlockWorld());
+
+        assertTrue(pipeline.state().flying());
+        assertFalse(result.anchored());
+        assertFalse(result.correctionRequired());
+        assertEquals(0.0, result.offset(), 1.0E-5);
+    }
+
+    @Test
+    void flightRevocationAllowsOneTransitionAndRejectsAnotherTakeoff() {
+        var pipeline = pipeline(60.0f, false);
+        var world = new TestBlockWorld();
+        pipeline.state().abilities(true, true, false);
+        pipeline.state().abilities(false, false, false);
+        var transition = pipeline.handle(input(1, 0.5f, 60.2f, FloatVector.ZERO).build(), world);
+        assertFalse(transition.reliable());
+
+        var attempt = pipeline.handle(input(2, 0.5f, 62.0f, FloatVector.ZERO)
+                .flag(MovementInputFlag.START_FLYING).build(), world);
+        assertFalse(pipeline.state().flying());
+        assertTrue(attempt.reliable());
+        assertTrue(attempt.correctionRequired());
+    }
+
+    @Test
+    void repeatedFlightRequestsWithoutPermissionStaySimulated() {
+        var pipeline = pipeline(60.0f, false);
+        var world = new TestBlockWorld();
+        for (int tick = 1; tick <= 4; tick++) {
+            var result = pipeline.handle(input(tick, 0.5f, 60.0f + tick, FloatVector.ZERO)
+                    .flag(MovementInputFlag.START_FLYING).build(), world);
+            assertTrue(result.reliable());
+            assertTrue(result.correctionRequired());
+        }
+    }
+
+    @Test
     void reset_keepsWhatTheClientAcknowledged() {
         AuthoritativeMotionState previous = new AuthoritativeMotionState();
         previous.abilities(true, true, false);

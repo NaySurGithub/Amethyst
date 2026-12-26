@@ -7,7 +7,6 @@ public final class ClientMotionState {
     private FloatVector lastVelocity = FloatVector.ZERO;
     private FloatVector movement = FloatVector.ZERO;
     private FloatVector lastMovement = FloatVector.ZERO;
-    private boolean toggledFlight;
     private boolean horizontalCollision;
     private boolean verticalCollision;
 
@@ -29,7 +28,6 @@ public final class ClientMotionState {
         lastVelocity = FloatVector.ZERO;
         movement = FloatVector.ZERO;
         lastMovement = FloatVector.ZERO;
-        toggledFlight = false;
         horizontalCollision = false;
         verticalCollision = false;
     }
@@ -56,14 +54,6 @@ public final class ClientMotionState {
 
     public FloatVector lastMovement() {
         return lastMovement;
-    }
-
-    public boolean toggledFlight() {
-        return toggledFlight;
-    }
-
-    public void toggledFlight(boolean toggledFlight) {
-        this.toggledFlight = toggledFlight;
     }
 
     public boolean horizontalCollision() {

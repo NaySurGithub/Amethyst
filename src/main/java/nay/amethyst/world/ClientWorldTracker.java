@@ -1,17 +1,32 @@
 package nay.amethyst.world;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 public final class ClientWorldTracker {
     private static final int MAX_ACKNOWLEDGED_BLOCKS = 8192;
-    private final Map<Key, BlockFrame> acknowledged = new HashMap<>();
+    private final Map<Key, Update> acknowledged = new HashMap<>();
     private final Map<Key, Update> acknowledgedChanges = new HashMap<>();
     private final Map<Key, Update> queued = new HashMap<>();
     private final Map<Key, Long> pending = new HashMap<>();
+    private final Set<BlockPos> localEdits = new HashSet<>();
     private boolean flushScheduled;
     private long sequence;
     private long revision;
+
+    /** PNX fires block events before the world mutation has finished. */
+    public synchronized void recordLocalEdit(int x, int y, int z) {
+        localEdits.add(new BlockPos(x, y, z));
+    }
+
+    public synchronized Set<BlockPos> drainLocalEdits() {
+        if (localEdits.isEmpty()) return Set.of();
+        Set<BlockPos> edits = Set.copyOf(localEdits);
+        localEdits.clear();
+        return edits;
+    }
 
     public synchronized boolean queue(int x, int y, int z, int layer, BlockFrame state) {
         return queue(x, y, z, layer, state, null);
@@ -21,7 +36,7 @@ public final class ClientWorldTracker {
                                       BlockFrame visibleState) {
         Key key = new Key(x, y, z, layer);
         if (!acknowledged.containsKey(key) && visibleState != null) {
-            acknowledged.put(key, visibleState);
+            acknowledged.put(key, new Update(sequence, visibleState));
         }
         Update update = new Update(++sequence, state);
         queued.put(key, update);
@@ -39,7 +54,8 @@ public final class ClientWorldTracker {
     public synchronized void applyLocal(int x, int y, int z, int layer, BlockFrame state) {
         Key key = new Key(x, y, z, layer);
         Update update = new Update(++sequence, state);
-        acknowledged.remove(key);
+        if (acknowledged.size() >= MAX_ACKNOWLEDGED_BLOCKS) acknowledged.clear();
+        acknowledged.put(key, update);
         acknowledgedChanges.put(key, update);
         queued.remove(key);
         pending.remove(key);
@@ -55,9 +71,12 @@ public final class ClientWorldTracker {
     }
 
     public synchronized void acknowledge(Map<Key, Update> updates) {
-        if (!updates.isEmpty()) revision++;
         updates.forEach((key, update) -> {
-            acknowledged.put(key, update.state);
+            // A local edit supersedes every packet already in flight for this cell.
+            Update current = acknowledged.get(key);
+            if (!pending.containsKey(key) || current != null && update.sequence <= current.sequence) return;
+            revision++;
+            acknowledged.put(key, update);
             acknowledgedChanges.put(key, update);
             if (pending.getOrDefault(key, -1L) == update.sequence) pending.remove(key);
         });
@@ -66,11 +85,8 @@ public final class ClientWorldTracker {
 
     public synchronized BlockFrame resolve(int x, int y, int z, int layer, BlockFrame serverState) {
         Key key = new Key(x, y, z, layer);
-        if (pending.containsKey(key)) {
-            BlockFrame previous = acknowledged.get(key);
-            return previous != null ? previous : serverState;
-        }
-        return acknowledged.getOrDefault(key, serverState);
+        Update current = acknowledged.get(key);
+        return current == null ? serverState : current.state;
     }
 
     public synchronized void pruneAround(double x, double y, double z, int horizontal, int vertical) {
@@ -102,6 +118,7 @@ public final class ClientWorldTracker {
         acknowledgedChanges.clear();
         queued.clear();
         pending.clear();
+        localEdits.clear();
         flushScheduled = false;
         revision++;
     }

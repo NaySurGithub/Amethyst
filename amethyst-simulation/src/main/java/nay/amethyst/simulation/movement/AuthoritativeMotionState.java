@@ -87,7 +87,6 @@ public final class AuthoritativeMotionState {
     private boolean affectedByGravity = true;
     private boolean flying;
     private boolean mayFly;
-    private boolean trustFlightStatus;
     private boolean justDisabledFlight;
     private boolean initialized;
     private boolean riptideActive;
@@ -199,7 +198,7 @@ public final class AuthoritativeMotionState {
         mayFly = previous.mayFly;
         flying = previous.flying;
         noClip = previous.noClip;
-        trustFlightStatus = previous.trustFlightStatus;
+        supportedGameMode = previous.supportedGameMode;
         immobile = previous.immobile;
         affectedByGravity = previous.affectedByGravity;
         alive = previous.alive;
@@ -250,13 +249,12 @@ public final class AuthoritativeMotionState {
     }
 
     private void updateFlight(MovementInputFrame input) {
-        if (input.has(MovementInputFlag.START_FLYING)) {
-            client.toggledFlight(true);
-            if (trustFlightStatus) flying = true;
-        } else if (input.has(MovementInputFlag.STOP_FLYING)) {
+        if (input.has(MovementInputFlag.STOP_FLYING)) {
             if (flying) justDisabledFlight = true;
             flying = false;
-            client.toggledFlight(false);
+        } else if (mayFly && input.has(MovementInputFlag.START_FLYING)) {
+            // The first takeoff already uses flight physics when the ability is granted.
+            flying = true;
         }
     }
 
@@ -731,10 +729,6 @@ public final class AuthoritativeMotionState {
         mayFly = value;
     }
 
-    public void trustFlightStatus(boolean value) {
-        trustFlightStatus = value;
-    }
-
     public boolean justDisabledFlight() {
         return justDisabledFlight;
     }
@@ -855,13 +849,10 @@ public final class AuthoritativeMotionState {
     }
 
     public void abilities(boolean mayFly, boolean flying, boolean noClip) {
+        if (this.flying && !flying) justDisabledFlight = true;
         this.mayFly = mayFly;
         this.flying = flying;
         this.noClip = noClip;
-        if (client.toggledFlight()) {
-            trustFlightStatus = flying || mayFly;
-            client.toggledFlight(false);
-        }
     }
 
     public boolean hasSupportingBlock() {

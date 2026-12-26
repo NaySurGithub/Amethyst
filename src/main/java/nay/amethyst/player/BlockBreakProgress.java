@@ -2,79 +2,128 @@ package nay.amethyst.player;
 
 import org.cloudburstmc.math.vector.Vector3i;
 
-/** One active block and the player's recent attempts to finish mining too early. */
+import java.util.ArrayDeque;
+
+/** Tracks one mining attempt and predictions waiting for PNX within the current packet. */
 public final class BlockBreakProgress {
-    private Vector3i breakingBlock;
-    private String breakingBlockId;
-    private long breakStartedNanos;
-    private long requiredBreakNanos;
-    private double breakProgress;
-    private long breakProgressTick = Long.MIN_VALUE;
-    private int earlyBreakAttempts;
-    private long earlyBreakWindowNanos;
+    private static final long TICK = 50_000_000L;
+    private final ArrayDeque<Completion> completions = new ArrayDeque<>();
+    private Attempt active;
+    private Completion lastPrediction;
 
-    public void start(Vector3i position, String id, long now, long requiredNanos) {
-        breakingBlock = position;
-        breakingBlockId = id;
-        breakStartedNanos = now;
-        requiredBreakNanos = requiredNanos;
-        breakProgress = 0;
-        breakProgressTick = Long.MIN_VALUE;
+    public void beginInput() {
+        completions.clear();
+        lastPrediction = null;
     }
 
-    public boolean targets(Vector3i position) {
-        return breakingBlock != null && breakingBlock.equals(position);
+    public void start(Vector3i position, String id, long now, long input, long duration) {
+        lastPrediction = null;
+        active = new Attempt(position, id, now, input, duration, true);
     }
 
-    public boolean matches(Vector3i position, String id) {
-        return targets(position) && id.equals(breakingBlockId);
-    }
-
-    public long requiredNanos() {
-        return requiredBreakNanos;
-    }
-
-    public long elapsedNanos(long now) {
-        return now - breakStartedNanos;
-    }
-
-    public double progress() {
-        return breakProgress;
-    }
-
-    public void advance(long clientTick) {
-        if (breakProgressTick == clientTick || requiredBreakNanos <= 0
-                || requiredBreakNanos == Long.MAX_VALUE) return;
-        double requiredTicks = Math.max(1.0, requiredBreakNanos / 50_000_000.0);
-        breakProgress = Math.min(1.0, breakProgress + 1.0 / requiredTicks);
-        breakProgressTick = clientTick;
-    }
-
-    public boolean registerEarlyBreak(long now) {
-        if (earlyBreakWindowNanos == 0
-                || now - earlyBreakWindowNanos > 5_000_000_000L) {
-            earlyBreakWindowNanos = now;
-            earlyBreakAttempts = 0;
+    public void advance(Vector3i position, String id, long now, long input, long duration) {
+        if (active == null || !active.matches(position, id)) {
+            // A crack animation can be the first thing we see in an already running break.
+            active = new Attempt(position, id, now, input, duration, false);
+        } else {
+            // A tool change, landing or haste can make a legitimate break faster.
+            active.required = Math.min(active.required, duration);
         }
-        earlyBreakAttempts++;
-        if (earlyBreakAttempts < 8) return false;
-        earlyBreakAttempts = 0;
-        earlyBreakWindowNanos = now;
-        return true;
+        // PNX may receive PREDICT followed by CONTINUE before it fires the event.
+        if (lastPrediction != null && !lastPrediction.attempt.matches(position, id)) lastPrediction = null;
+    }
+
+    public void predict(Vector3i position, String id, long now, long input, long duration) {
+        advance(position, id, now, input, duration);
+        long elapsed = Math.max(now - active.startedAt, (input - active.firstInput) * TICK);
+        lastPrediction = new Completion(active, elapsed, input - active.firstInput);
+        completions.addLast(lastPrediction);
+        active = null;
+    }
+
+    public Completion consume(Vector3i position, String id) {
+        var iterator = completions.iterator();
+        while (iterator.hasNext()) {
+            Completion completion = iterator.next();
+            if (completion.attempt.matches(position, id)) {
+                iterator.remove();
+                return completion;
+            }
+        }
+        return null;
+    }
+
+    /** A rejected prediction leaves the same block in the world. Never overwrite a later action. */
+    public boolean reject(Completion completion) {
+        Attempt attempt = completion.attempt;
+        if (completion == lastPrediction) {
+            if (active != null) attempt.required = Math.min(attempt.required, active.required);
+            active = attempt;
+        }
+        boolean report = attempt.sawStart && !attempt.reported;
+        attempt.reported = true;
+        return report;
+    }
+
+    /** PNX can also finish a break on a server tick without a prediction. */
+    public void discardAt(Vector3i position) {
+        if (active != null && active.position.equals(position)) abort();
     }
 
     public void abort() {
-        breakingBlock = null;
-        breakingBlockId = null;
-        breakStartedNanos = 0;
-        requiredBreakNanos = 0;
-        breakProgress = 0;
-        breakProgressTick = Long.MIN_VALUE;
+        active = null;
+        lastPrediction = null;
     }
 
     public void clear() {
         abort();
-        earlyBreakAttempts = 0;
-        earlyBreakWindowNanos = 0;
+        beginInput();
+    }
+
+    private static final class Attempt {
+        final Vector3i position;
+        final String id;
+        final long startedAt;
+        final long firstInput;
+        final boolean sawStart;
+        long required;
+        boolean reported;
+
+        Attempt(Vector3i position, String id, long startedAt, long firstInput, long required, boolean sawStart) {
+            this.position = position;
+            this.id = id;
+            this.startedAt = startedAt;
+            this.firstInput = firstInput;
+            this.required = required;
+            this.sawStart = sawStart;
+        }
+
+        boolean matches(Vector3i position, String id) {
+            return this.position.equals(position) && this.id.equals(id);
+        }
+    }
+
+    public static final class Completion {
+        private final Attempt attempt;
+        private final long elapsed;
+        private final long inputs;
+
+        private Completion(Attempt attempt, long elapsed, long inputs) {
+            this.attempt = attempt;
+            this.elapsed = elapsed;
+            this.inputs = inputs;
+        }
+
+        public long elapsed() { return elapsed; }
+        public long inputs() { return inputs; }
+        public long required() { return attempt.required; }
+        public boolean started() { return attempt.sawStart; }
+
+        public boolean tooEarly(long leniencyMillis) {
+            if (required() <= TICK || required() == Long.MAX_VALUE) return false;
+            // Start and completion can both do work within the boundary ticks.
+            long allowance = Math.max(TICK, Math.clamp(leniencyMillis, 0, 750) * 1_000_000L);
+            return elapsed < required() - allowance;
+        }
     }
 }

@@ -13,7 +13,6 @@ import nay.amethyst.simulation.movement.MovementInputFrame;
 import nay.amethyst.simulation.movement.MovementPipelineResult;
 import nay.amethyst.world.FrameWorldView;
 import org.cloudburstmc.math.vector.Vector3f;
-import org.cloudburstmc.protocol.bedrock.data.GameType;
 import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
 import org.cloudburstmc.protocol.bedrock.data.payload.inventory.transaction.ItemUseActionType;
 import org.cloudburstmc.protocol.bedrock.data.payload.inventory.transaction.data.ItemUseInventoryTransaction;
@@ -114,6 +113,16 @@ public final class MovementPacketProcessor {
             return;
         }
 
+        // Inputs sent before the client saw a setback cannot move its new origin.
+        if (data.hasMovementCorrection()) {
+            event.setCancelled();
+            return;
+        }
+        boolean supported = data.clientPlayer.supportsMovementPrediction(
+                player.isSurvival() || player.isAdventure());
+        if (supported != data.motion().supportedGameMode()) {
+            data.changePredictionMode(supported, player.getLocation(), player.isOnGround());
+        }
         data.inputSequence++;
         var fall = data.noFall().validate(tick, data.inputSequence, System.nanoTime());
         if (fall != null) {
@@ -176,7 +185,10 @@ public final class MovementPacketProcessor {
             } else {
                 boolean previousGround = data.predictedOnGround;
                 MovementPipelineResult result = data.movementPipeline().handle(
-                        input, new FrameWorldView(worldFrame, data.motion()));
+                        input, new FrameWorldView(worldFrame, data.motion()),
+                        data.nearServerMotionTick || data.movementPacketDropped || recentlyGliding(data)
+                                || data.riptideActive() || !data.windChargeCandidates().isEmpty()
+                                || data.spearLungeCandidate() != null || player.hasEffect(EffectType.LEVITATION));
                 FloatVector forwarded = result.forwardedPosition();
                 packet.setPosition(Vector3f.from(forwarded.x(), forwarded.y(), forwarded.z()));
                 data.authoritativePosition = new Vector3(forwarded.x(), forwarded.y(), forwarded.z());
@@ -200,6 +212,7 @@ public final class MovementPacketProcessor {
                 inspectElytra(event, player, data, packet);
                 measureMeleeKnockback(event, player, data, result, observedMovement);
                 accumulateSimulationOffset(event, player, data, result);
+                if (event.isCancelled()) return;
                 if (result.correctionRequired() && !data.nearServerMotionTick
                         && !beyondSimulatedSpeed(player) && !recentlyGliding(data)) {
                     data.simulationMismatchFrames++;
@@ -215,7 +228,7 @@ public final class MovementPacketProcessor {
                         data.finishSimulationCorrectionEpisode();
                     }
                 }
-                if (result.offset() > MovementConstants.CORRECTION_THRESHOLD) {
+                if (!supported || data.motion().flying() || result.offset() > MovementConstants.CORRECTION_THRESHOLD) {
                     data.noFall().reset();
                 } else {
                     data.noFall().update(player, data.lastPosition, packet.getPosition(),
@@ -224,6 +237,7 @@ public final class MovementPacketProcessor {
             }
         }
 
+        data.fastPlace().movement(observedMovement.length());
         data.lastTick = tick;
         data.lastPosition = clientPosition;
         Vector3f accepted = packet.getPosition();
@@ -273,10 +287,7 @@ public final class MovementPacketProcessor {
     }
 
     public void scheduleMovementCorrection(Player player, PlayerData data) {
-        scheduleMovementCorrection(player, data, true);
-    }
-
-    public void scheduleMovementCorrection(Player player, PlayerData data, boolean alert) {
+        // The check requesting this setback has already recorded its violation.
         Vector3 position = data.lastVerifiedPosition;
         Location safe = data.safeLocation;
         if (position == null && safe == null) return;
@@ -286,7 +297,7 @@ public final class MovementPacketProcessor {
                 : position.y - MovementConstants.CORRECTION_HEIGHT_OFFSET;
         double z = position == null ? safe.z : position.z;
         directTeleportSetback(player, data, x, y, z, position == null || data.lastVerifiedOnGround,
-                "position=" + new Vector3(x, y, z) + " tick=" + Math.max(0, data.lastTick), alert);
+                null);
     }
 
     public void trackGlideBoost(Player player, PlayerData data, InventoryTransactionPacket packet) {
@@ -340,9 +351,6 @@ public final class MovementPacketProcessor {
         data.motion().swiftSneakLevel(leggings == null || leggings.isNull()
                 ? 0 : leggings.getEnchantmentLevel(Enchantment.ID_SWIFT_SNEAK));
         data.motion().weaving(player.hasEffect(EffectType.WEAVING));
-        GameType gameType = data.clientPlayer.gameType();
-        data.motion().supportedGameMode(gameType == GameType.SURVIVAL
-                || gameType == GameType.ADVENTURE);
         data.motion().legacySlideOffset(false);
         data.motion().modernSprintTiming(true);
     }
@@ -484,7 +492,7 @@ public final class MovementPacketProcessor {
                         + " expected-vy="
                         + NetworkCheckSupport.format(result.authoritativeVelocity().y()),
                 true, false);
-        scheduleMovementCorrection(player, data, false);
+        scheduleMovementCorrection(player, data);
         return true;
     }
 
@@ -626,7 +634,7 @@ public final class MovementPacketProcessor {
         double x = player.getX() + expected.x / horizontal * push;
         double z = player.getZ() + expected.z / horizontal * push;
         directTeleportSetback(player, data, x, player.getY(), z, player.isOnGround(),
-                "knockback push=" + NetworkCheckSupport.format(push), false);
+                null);
     }
 
     private void accumulateSimulationOffset(PacketReceiveEvent event, Player player,
@@ -663,16 +671,13 @@ public final class MovementPacketProcessor {
         data.simulationOffsetBuffer = Math.max(0.0, data.simulationOffsetBuffer + excess
                 - plugin.settings().predictionBufferDecay());
 
-        Vector3f verifiedPacketPosition = Vector3f.from(result.clientPosition().x(),
-                result.clientPosition().y() + MovementConstants.CORRECTION_HEIGHT_OFFSET,
-                result.clientPosition().z());
+        FloatVector forwarded = result.forwardedPosition();
+        Vector3f verifiedPacketPosition = Vector3f.from(forwarded.x(), forwarded.y(), forwarded.z());
         // any tick the simulation accepted (ground, air or fluid) is a valid setback target;
         // a ground-only rule kept the login position for a whole swim
         if (SetbackTargets.accepted(data.simulationOffsetBuffer, excess, result.reliable())
                 && !MovementCheckSupport.collides(player, verifiedPacketPosition)) {
-            data.lastVerifiedPosition = new Vector3(result.clientPosition().x(),
-                    result.clientPosition().y() + MovementConstants.CORRECTION_HEIGHT_OFFSET,
-                    result.clientPosition().z());
+            data.lastVerifiedPosition = new Vector3(forwarded.x(), forwarded.y(), forwarded.z());
             data.lastVerifiedOnGround = result.onGround()
                     && MovementCheckSupport.serverGround(player, verifiedPacketPosition);
         }
@@ -700,6 +705,7 @@ public final class MovementPacketProcessor {
 
         double vls = data.violations().level(CheckType.SIMULATION);
         if (vls >= Math.max(1.0, plugin.settings().setbackViolations())) {
+            event.setCancelled();
             scheduleMovementCorrection(player, data);
         }
     }
@@ -884,12 +890,6 @@ public final class MovementPacketProcessor {
     private void directTeleportSetback(Player player, PlayerData data,
                                        double x, double y, double z, boolean onGround,
                                        String detail) {
-        directTeleportSetback(player, data, x, y, z, onGround, detail, true);
-    }
-
-    private void directTeleportSetback(Player player, PlayerData data,
-                                       double x, double y, double z, boolean onGround,
-                                       String detail, boolean alert) {
         Runnable send = () -> {
             if (!player.isOnline()) {
                 data.finishMovementCorrection();
@@ -920,7 +920,12 @@ public final class MovementPacketProcessor {
                 return;
             }
             data.safeLocation = player.getLocation();
-            if (alert && !plugin.settings().disabledCheck(CheckType.SIMULATION.id())
+            data.motion().initialize(new FloatVector((float) data.safeLocation.x,
+                    (float) data.safeLocation.y, (float) data.safeLocation.z), onGround);
+            data.motion().clearSupportingBlock();
+            data.simulationOffsetBuffer = 0.0;
+            data.history.clear();
+            if (detail != null && !plugin.settings().disabledCheck(CheckType.SIMULATION.id())
                     && data.beginSimulationCorrectionEpisode()) {
                 long now = System.nanoTime();
                 data.exemptBreakReach(now);

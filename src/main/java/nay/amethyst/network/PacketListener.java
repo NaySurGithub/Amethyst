@@ -137,7 +137,7 @@ public final class PacketListener implements Listener {
             return;
         }
         if (vl >= Math.max(1.0, plugin.settings().setbackViolations())) {
-            movementProcessor.scheduleMovementCorrection(player, data, false);
+            movementProcessor.scheduleMovementCorrection(player, data);
         }
     }
 
@@ -264,8 +264,35 @@ public final class PacketListener implements Listener {
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
-    public void onBlockPlaceReach(BlockPlaceEvent event) {
+    public void onBlockPlaceValidation(BlockPlaceEvent event) {
+        Player player = event.getPlayer();
+        if (player == null) return;
         blockProcessor.inspectPlaceReach(event);
+        if (event.isCancelled()) return;
+        PlayerData data = players.get(player.getUniqueId());
+        if (data == null || !data.joined || data.bypass) return;
+        if (player.isCreative() || player.isSpectator() || data.inGrace() || data.hasMovementCorrection()
+                || data.hasPendingTeleport() || player.getRiding() != null
+                || plugin.settings().disabledCheck(CheckType.FAST_PLACE_A.id())) {
+            data.fastPlace().reset();
+            return;
+        }
+        var early = data.fastPlace().inspect(event, data.inputSequence, System.nanoTime(),
+                data.predictedSneaking && player.isSneaking());
+        if (early == null) return;
+        if (early.flag()) {
+            fail(event, player, data, CheckType.FAST_PLACE_A, 1, early.detail(), true, false);
+        } else {
+            event.setCancelled();
+            if (plugin.settings().devLogs()) {
+                plugin.getLogger().info("FastPlace-A cancelled " + player.getName() + " " + early.detail());
+            }
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onBlockBreakValidation(BlockBreakEvent event) {
+        if (!event.isCancelled() || event.isFastBreak()) blockProcessor.inspectBreak(event);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -287,6 +314,9 @@ public final class PacketListener implements Listener {
         }
         // probes answered before this packet take effect before it, not at the next scheduler pass
         runAcknowledgments(playerData.network.beginInbound(event.getPacket()));
+        blockProcessor.refreshLocalEdits(player, playerData);
+        playerData.breaking().beginInput();
+        playerData.fastPlace().beginPacket(player);
         BadPacketCheck.Result badPacket = badPacketCheck.inspect(player, playerData, event.getPacket());
         if (badPacket != null && !plugin.settings().disabledCheck(badPacket.check().id())) {
             if (event.getPacket() instanceof PlayerAuthInputPacket) {
@@ -324,9 +354,8 @@ public final class PacketListener implements Listener {
         } else if (event.getPacket() instanceof InteractPacket packet) {
             inspectInteract(event, player, playerData, packet);
         } else if (event.getPacket() instanceof InventoryTransactionPacket packet) {
-            if (packet.getTransaction() instanceof ItemUseInventoryTransaction use
-                    && use.getTriggerType() == ItemUseTriggerType.PLAYER_INPUT) {
-                playerData.clicks().clickRight();
+            if (packet.getTransaction() instanceof ItemUseInventoryTransaction use) {
+                if (use.getTriggerType() == ItemUseTriggerType.PLAYER_INPUT) playerData.clicks().clickRight();
                 inspectPlacement(player, playerData, use);
             }
             if (packet.getTransaction() instanceof ItemUseOnActorInventoryTransaction attack
@@ -343,8 +372,9 @@ public final class PacketListener implements Listener {
     }
 
     private void inspectPlacement(Player player, PlayerData data, ItemUseInventoryTransaction use) {
-        if (use == null || use.getActionType() != ItemUseActionType.PLACE
-                || use.getTriggerType() != ItemUseTriggerType.PLAYER_INPUT
+        if (use == null || use.getActionType() != ItemUseActionType.PLACE) return;
+        data.fastPlace().target(use.getPosition(), use.getTriggerType());
+        if (use.getTriggerType() != ItemUseTriggerType.PLAYER_INPUT
                 || use.getClientInteractPrediction() != ItemUsePredictedResult.SUCCESS
                 || !data.modernItemUseProtocol || data.touchInput || data.inGrace() || data.hasMovementCorrection()
                 || plugin.settings().disabledCheck(CheckType.SCAFFOLD_A.id())

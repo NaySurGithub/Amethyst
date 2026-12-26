@@ -40,15 +40,16 @@ Drop the jar into `plugins/` and restart. There are no dependencies.
   server sees it.
 
 ### Accuracy over thresholds
-- **One tick, not a lifetime.** The simulation restarts from the client's position after every verified tick,
-  so one unexplained tick is counted once instead of for as long as the drift lasts.
+- In open air the simulation keeps its vertical trajectory between contacts. A rise beyond the
+  predicted trajectory can trigger an immediate correction. Breaking a support updates the footprint
+  before the next jump is simulated.
 - **A buffer, not a threshold.** Each tick's unexplained excess accumulates and decays on every matching tick.
   Fly and speed are small and persistent, which is exactly what a buffer catches and a threshold misses.
 - **Several explanations tried.** When a jump or sprint flag and the tick it applies to do not line up, the tick
   is simulated each way and the closest legal branch wins. Every branch is a legal move, so a cheat gains nothing.
 
 ### Latency compensation
-- The simulation tracks what the client has seen. Local block placements and breaks apply immediately.
+- The simulation reads both block layers after a local placement or break completes, before the next input.
   Bedrock latency replies release pending changes to blocks, entities, abilities, effects and knockback in order.
 - Amethyst estimates a timeout of 3 to 8 seconds from round-trip times and their variation. On NetherNet,
   SCTP statistics also account for pending retransmissions. Other connections use the server's ping estimate.
@@ -87,7 +88,8 @@ Drop the jar into `plugins/` and restart. There are no dependencies.
 | Check | Detects |
 | --- | --- |
 | `BreakReach-A` / `PlaceReach-A` | Blocks broken or placed beyond reach. |
-| `FastBreak-A` | Blocks destroyed before their server-calculated break time. |
+| `FastBreak-A` | Cancels premature mining using elapsed time and observed inputs. Corrects dirt hardness to 0.5 and preserves progress on rejected predictions. |
+| `FastPlace-A` | Cancels early placements after a confirmed block. The survival repeat delay is 200 ms at rest, 300 ms while sneaking, or 100–180 ms according to movement speed. The server also enforces this delay on separate presses. Only early held repeats add VL, since fast manual clicks are valid in Bedrock. |
 | `Scaffold-A` | Rejects non-finite placement coordinates and horizontal click values outside the Bedrock bound. Three face mismatches on full cubes within two seconds also trigger a flag. |
 | `FastUse-A` | Two confirmed consumptions within 15 seconds that finished early on both clocks for the held item. |
 | `InvMove-A` | Directional input across distinct transfers in an open inventory or storage screen. |
@@ -99,13 +101,13 @@ Drop the jar into `plugins/` and restart. There are no dependencies.
 | `BadPacket-A…P` | Malformed packet fields, including self-attacks (E), invalid hotbar slots (I) and movement for an uncontrolled vehicle (N). |
 
 Interaction flags add one violation level, fire `PlayerViolationEvent` and notify staff when alerts are enabled.
-Timing and face discrepancies alone leave the action intact. Invalid placement coordinates still cancel the packet.
-Use `/amethyst data [player]` to compare sample counts with flags and current violation levels.
+FastBreak and FastPlace cancel the block event. Invalid placement coordinates cancel the packet.
+Use `/amethyst data [player]` to compare sample counts with flags and current violation levels. FastPlace reports separate presses, held repeats, confirmed placements and cancellations.
 
 ## 🛡️ What happens on a flag
 
 - Invalid packets are **cancelled**.
-- Repeated movement violations cause a **setback** to the last verified ground position. A correction stays
+- Repeated movement violations cause a **setback** to the last verified position. A correction stays
   active until the client acknowledges it or the probe expires.
 - A sustained `Timer` run, repeated `BadPacket-D` violations or a `BadPacket-E` self-attack can **kick** a player.
 - Amethyst **never bans**. Punishment is left to you, through the developer API.

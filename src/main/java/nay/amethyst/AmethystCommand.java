@@ -1,5 +1,6 @@
 package nay.amethyst;
 
+import nay.amethyst.check.CheckType;
 import nay.amethyst.player.PlayerData;
 import org.cloudburstmc.protocol.bedrock.data.command.CommandParamType;
 import org.powernukkitx.Player;
@@ -82,6 +83,11 @@ final class AmethystCommand {
         var hitbox = data.hitbox.snapshot();
         var backtrack = data.backtrack.snapshot();
         sender.sendMessage(PREFIX + target.getName());
+        var placements = data.fastPlace().stats();
+        sender.sendMessage(String.format(Locale.ROOT,
+                " §uFastPlace-A §f%d §7clicks · §f%d §7held · §f%d §7confirmed · §f%d §7cancelled · VL §f%.1f",
+                placements.clicks(), placements.repeats(), placements.placed(), placements.denied(),
+                data.violations().level(CheckType.FAST_PLACE_A)));
         data.interactions().snapshot().forEach((check, sample) ->
                 sender.sendMessage(" §u" + check.id() + " §f" + sample.flags() + " §7flags from §f"
                         + sample.samples() + " §7samples · VL §f" + data.violations().level(check)
