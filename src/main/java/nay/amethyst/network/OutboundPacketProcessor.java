@@ -125,8 +125,15 @@ final class OutboundPacketProcessor {
                         center.getY() + offset.getY(), center.getZ() + offset.getZ());
             }
         }
-        if (event.getPacket() instanceof LevelChunkPacket
-                || event.getPacket() instanceof SubChunkPacket) {
+        if (event.getPacket() instanceof LevelChunkPacket) {
+            // the server takes a cancelled chunk for one the player still lacks and sends it again,
+            // so the chunk goes out as it is and the probe follows on the next tick
+            plugin.getServer().getScheduler().scheduleTask(plugin,
+                    () -> sendAcknowledgment(player, data, AcknowledgmentType.INITIALIZATION,
+                            () -> data.clientPlayer.ready(true)));
+            return;
+        }
+        if (event.getPacket() instanceof SubChunkPacket) {
             sendAcknowledgmentAfter(event, player, data, AcknowledgmentType.INITIALIZATION,
                     () -> data.clientPlayer.ready(true));
             return;
